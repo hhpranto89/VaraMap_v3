@@ -27,7 +27,7 @@ import { BusRoutesView } from './components/BusRoutesView';
 import { DhakaMapPanel, type PinMode } from './components/DhakaMapPanel';
 import { FareComparisonList } from './components/FareComparisonList';
 import { GoogleMapsIcon } from './components/GoogleMapsIcon';
-import { LiveTrackerBar } from './components/LiveTrackerBar';
+import { getBoardingText, LiveTrackerBar } from './components/LiveTrackerBar';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OfficialFareGuideView } from './components/OfficialFareGuideView';
 import { OsmNoteReportModal } from './components/OsmNoteReportModal';
@@ -177,12 +177,12 @@ export default function App() {
     metroStatus: MetroOperatingStatus;
   } | null>(null);
 
-  // Live ride tracking state
+  // Live ride tracking state (100% real GPS — no demo simulation)
   const [isTracking, setIsTracking] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [isSimulated, setIsSimulated] = useState(false);
   const [trackingVehicleId, setTrackingVehicleId] = useState<string>('bus_non_ac');
   const [trackedPath, setTrackedPath] = useState<TrackedPoint[]>([]);
+  const [currentSpotLabel, setCurrentSpotLabel] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [startedAt, setStartedAt] = useState<number>(0);
   const [followUser, setFollowUser] = useState(true);
@@ -190,7 +190,7 @@ export default function App() {
   const [tripSummary, setTripSummary] = useState<CompletedTripSummary | null>(null);
 
   const watchIdRef = useRef<number | null>(null);
-  const simIndexRef = useRef<number>(0);
+  const lastGeocodedPosRef = useRef<{ lat: number; lng: number } | null>(null);
   const lastAutoAppliedTripRef = useRef<string | null>(null);
 
   const copy = UI_COPY[lang];
@@ -839,9 +839,9 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [isTracking, isPaused]);
 
-  // Live GPS watch during active ride
+  // Live GPS watch during active ride (100% real GPS)
   useEffect(() => {
-    if (!isTracking || isPaused || isSimulated) {
+    if (!isTracking || isPaused) {
       if (watchIdRef.current !== null && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
@@ -859,25 +859,44 @@ export default function App() {
         const { latitude, longitude, accuracy, speed } = pos.coords;
         if (!isInsideDhakaBounds(latitude, longitude)) return;
         setUserLocation({ lat: latitude, lng: longitude, accuracy });
+
+        const nowMs = Date.now();
         setTrackedPath((prev) => {
-          // Filter out wildly inaccurate readings once we have a point and ignore <5m stationary jitter
           if (prev.length > 0) {
-            if (typeof accuracy === 'number' && accuracy > 150) return prev;
+            // Reject wildly inaccurate readings once locked
+            if (typeof accuracy === 'number' && accuracy > 120) return prev;
             const last = prev[prev.length - 1];
             const stepM = haversineKm(last.lat, last.lng, latitude, longitude) * 1000;
+            // Ignore <5m stationary jitter
             if (stepM < 5) return prev;
+            // Reject impossible GPS teleport spikes (>130 km/h)
+            const dtSec = Math.max(0.5, (nowMs - last.timestamp) / 1000);
+            const impliedKmh = (stepM / 1000) / (dtSec / 3600);
+            if (impliedKmh > 130 && stepM > 80) return prev;
           }
           return [
             ...prev,
             {
               lat: latitude,
               lng: longitude,
-              timestamp: Date.now(),
+              timestamp: nowMs,
               accuracy,
               speedKmh: speed && speed > 0 ? speed * 3.6 : undefined,
             },
           ];
         });
+
+        // Gently update the passenger's current spot name whenever they move >=150m
+        const lastGeo = lastGeocodedPosRef.current;
+        if (!lastGeo || haversineKm(lastGeo.lat, lastGeo.lng, latitude, longitude) * 1000 >= 150) {
+          lastGeocodedPosRef.current = { lat: latitude, lng: longitude };
+          void reverseGeocodeOsm(latitude, longitude, lang).then((res) => {
+            if (!res?.name) return;
+            const pretty =
+              res.area && res.area !== res.name ? `${res.name}, ${res.area}` : res.name;
+            setCurrentSpotLabel(pretty);
+          });
+        }
       },
       (err) => {
         if (err.code === 1) {
@@ -889,12 +908,12 @@ export default function App() {
         } else if (err.code === 2) {
           setTripNotice(
             lang === 'bn'
-              ? 'জিপিএস সিগন্যাল পাওয়া যাচ্ছে না — খোলা জায়গায় যান বা সিমুলেশন চালান।'
-              : 'GPS signal unavailable — move outdoors or try simulation.'
+              ? 'জিপিএস সিগন্যাল পাওয়া যাচ্ছে না — খোলা জায়গায় যান এবং লোকেশন চালু রাখুন।'
+              : 'GPS signal unavailable — move outdoors and keep location enabled.'
           );
         }
       },
-      { enableHighAccuracy: true, maximumAge: 3000, timeout: 12000 }
+      { enableHighAccuracy: true, maximumAge: 2500, timeout: 12000 }
     );
     watchIdRef.current = id;
 
@@ -902,36 +921,10 @@ export default function App() {
       if (navigator.geolocation) navigator.geolocation.clearWatch(id);
       watchIdRef.current = null;
     };
-  }, [isTracking, isPaused, isSimulated, copy.geoDenied, lang]);
-
-  // Simulated ride stepper for desktop/indoor testing
-  useEffect(() => {
-    if (!isTracking || isPaused || !isSimulated) return;
-    const vehicleRule = tariffRecord?.data.vehicles.find((v) => v.id === trackingVehicleId);
-    const activeRoute = routesByGroup[vehicleRule?.routingGroup ?? 'DRIVING'];
-    const path = activeRoute?.path ?? [];
-    if (path.length < 2) return;
-
-    const stepStride = Math.max(1, Math.floor(path.length / 22));
-    const timer = window.setInterval(() => {
-      simIndexRef.current += stepStride;
-      const clampedIdx = Math.min(simIndexRef.current, path.length - 1);
-      const basePt = path[clampedIdx];
-      const isMid = clampedIdx > 0 && clampedIdx < path.length - 1;
-      const drift = isMid ? 0.00055 * Math.sin(clampedIdx * 0.6) : 0;
-
-      setTrackedPath((prev) => [
-        ...prev,
-        { lat: basePt.lat + drift, lng: basePt.lng + drift * 0.7, timestamp: Date.now() },
-      ]);
-
-      if (clampedIdx >= path.length - 1) window.clearInterval(timer);
-    }, 900);
-
-    return () => window.clearInterval(timer);
-  }, [isTracking, isPaused, isSimulated, tariffRecord, trackingVehicleId, routesByGroup]);
+  }, [isTracking, isPaused, copy.geoDenied, lang]);
 
   const handleStartTracking = (vehicleId: string) => {
+    const vehicleRule = tariffRecord?.data.vehicles.find((v) => v.id === vehicleId);
     setTrackingVehicleId(vehicleId);
     setSelectedVehicleId(vehicleId);
     setSelectedConnectedId(null);
@@ -939,11 +932,11 @@ export default function App() {
     setPinMode('none');
     setIsTracking(true);
     setIsPaused(false);
-    setIsSimulated(false);
     setElapsedSec(0);
     setStartedAt(Date.now());
     setFollowUser(true);
-    simIndexRef.current = 0;
+    setCurrentSpotLabel(null);
+    lastGeocodedPosRef.current = null;
 
     if (userLocation) {
       setTrackedPath([
@@ -959,24 +952,16 @@ export default function App() {
       setTrackedPath([]);
     }
 
-    // Immediately lock onto the user's real live GPS position when starting a journey
-    locateUser({ setAsOrigin: false, recenter: true, silent: false });
-  };
+    if (vehicleRule) {
+      setTripNotice(
+        lang === 'bn'
+          ? `${getBoardingText(vehicleRule, 'bn')} — লাইভ লোকেশন থেকে ভাড়া হিসাব হচ্ছে`
+          : `${getBoardingText(vehicleRule, 'en')} — live GPS fare tracking active`
+      );
+    }
 
-  const handleToggleSimulate = () => {
-    setIsSimulated((prev) => {
-      const next = !prev;
-      if (next && trackedPath.length <= 1) {
-        simIndexRef.current = 0;
-        const vehicleRule = tariffRecord?.data.vehicles.find((v) => v.id === trackingVehicleId);
-        const startPt =
-          routesByGroup[vehicleRule?.routingGroup ?? 'DRIVING']?.path[0] ?? origin ?? DHAKA_CENTER;
-        setTrackedPath([{ lat: startPt.lat, lng: startPt.lng, timestamp: Date.now() }]);
-      }
-      return next;
-    });
-    setIsPaused(false);
-    setFollowUser(true);
+    // Immediately lock onto the user's real live GPS position when boarding
+    locateUser({ setAsOrigin: false, recenter: true, silent: true });
   };
 
   const trackedDistanceKm = useMemo(() => computeTrackedDistanceKm(trackedPath), [trackedPath]);
@@ -1004,16 +989,38 @@ export default function App() {
       return;
     }
 
-    const actualDist = trackedDistanceKm > 0.02 ? trackedDistanceKm : plannedForTracking.distanceKm;
-    const actualDurMin = isSimulated
-      ? Math.max(elapsedSec / 60, plannedForTracking.durationMin)
-      : Math.max(1, elapsedSec / 60);
+    const lastPt =
+      trackedPath.length > 0 ? trackedPath[trackedPath.length - 1] : userLocation;
+    const hasRealMovement = trackedPath.length >= 2 && trackedDistanceKm >= 0.03;
+    const distToDestKm =
+      lastPt && destination
+        ? haversineKm(lastPt.lat, lastPt.lng, destination.lat, destination.lng)
+        : 0;
+    const endedEarly = Boolean(
+      hasRealMovement &&
+        destination &&
+        lastPt &&
+        distToDestKm > 0.3 &&
+        trackedDistanceKm < plannedForTracking.distanceKm * 0.9
+    );
+
+    const actualDist = hasRealMovement ? trackedDistanceKm : plannedForTracking.distanceKm;
+    const actualDurMin = Math.max(1, elapsedSec / 60);
     const { fare: actualFare } = calculateSimpleFareForRule(
       trackingVehicleRule,
       actualDist,
       actualDurMin
     );
 
+    const initialDropoffLabel =
+      !endedEarly && destination?.label
+        ? destination.label
+        : currentSpotLabel ||
+          (lastPt
+            ? `${lastPt.lat.toFixed(4)}, ${lastPt.lng.toFixed(4)}`
+            : destination?.label ?? 'Drop-off');
+
+    const endedAt = Date.now();
     setTripSummary({
       vehicleId: trackingVehicleRule.id,
       vehicleName: trackingVehicleRule.name,
@@ -1024,18 +1031,31 @@ export default function App() {
       actualDistanceKm: actualDist,
       actualDurationMin: actualDurMin,
       actualFare,
-      usedChartFare: plannedForTracking.usedChartFare,
-      isSimulated,
+      usedChartFare: !endedEarly && plannedForTracking.usedChartFare,
+      endedEarly,
+      gpsPointsCount: trackedPath.length,
       startedAt,
-      endedAt: Date.now(),
+      endedAt,
       trackedPath,
-      originLabel: origin?.label ?? 'Start',
-      destLabel: destination?.label ?? 'Destination',
+      originLabel: origin?.label ?? (lang === 'bn' ? 'শুরু' : 'Start'),
+      destLabel: destination?.label ?? (lang === 'bn' ? 'গন্তব্য' : 'Destination'),
+      dropoffLabel: initialDropoffLabel,
     });
+
+    // Reverse-geocode the exact final drop-off spot if passenger got off before destination
+    if (endedEarly && lastPt) {
+      void reverseGeocodeOsm(lastPt.lat, lastPt.lng, lang).then((res) => {
+        if (!res?.name) return;
+        const pretty =
+          res.area && res.area !== res.name ? `${res.name}, ${res.area}` : res.name;
+        setTripSummary((prev) =>
+          prev && prev.endedAt === endedAt ? { ...prev, dropoffLabel: pretty } : prev
+        );
+      });
+    }
 
     setIsTracking(false);
     setIsPaused(false);
-    setIsSimulated(false);
   };
 
   const handleResetNewTrip = () => {
@@ -1969,12 +1989,16 @@ export default function App() {
                   liveDistanceKm={trackedDistanceKm}
                   elapsedSec={elapsedSec}
                   isPaused={isPaused}
-                  isSimulated={isSimulated}
                   gpsPointsCount={trackedPath.length}
+                  gpsAccuracyM={
+                    trackedPath[trackedPath.length - 1]?.accuracy ??
+                    userLocation?.accuracy ??
+                    null
+                  }
+                  currentSpotLabel={currentSpotLabel}
                   currencySymbol={sym}
                   lang={lang}
                   onTogglePause={() => setIsPaused((p) => !p)}
-                  onToggleSimulate={handleToggleSimulate}
                   onEndTrip={handleEndTrip}
                 />
               </>

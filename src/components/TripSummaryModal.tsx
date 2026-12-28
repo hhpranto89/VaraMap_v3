@@ -47,18 +47,47 @@ export function TripSummaryModal({
           </button>
         </div>
 
-        <div className="mt-3 text-xs text-[#525B6B]">
-          <span className="font-semibold text-[#111827]">
-            {lang === 'bn' ? summary.vehicleNameBn : summary.vehicleName}
-          </span>
-          <span className="mx-1.5" aria-hidden="true">·</span>
-          <span>
-            {summary.originLabel} → {summary.destLabel}
-          </span>
-          {summary.isSimulated && (
-            <span className="ml-2 rounded bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-medium text-[#92400E]">
-              {copy.trackingSimulated}
+        <div className="mt-3 space-y-1.5 text-xs text-[#525B6B]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-[#111827]">
+              {lang === 'bn' ? summary.vehicleNameBn : summary.vehicleName}
             </span>
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                summary.endedEarly
+                  ? 'bg-[#FEF3C7] text-[#92400E]'
+                  : 'bg-[#ECFDF5] text-[#065F46]'
+              }`}
+            >
+              {summary.endedEarly
+                ? lang === 'bn'
+                  ? 'আগেই নেমেছেন'
+                  : 'Dropped off early'
+                : lang === 'bn'
+                  ? 'গন্তব্যে পৌঁছেছেন'
+                  : 'Reached destination'}
+            </span>
+          </div>
+          <div className="text-[#374151]">
+            <span className="font-medium">{summary.originLabel}</span>
+            <span className="mx-1.5">→</span>
+            <span className="font-semibold text-[#0D6B53]">
+              {summary.dropoffLabel || summary.destLabel}
+            </span>
+          </div>
+          {summary.endedEarly && summary.dropoffLabel !== summary.destLabel && (
+            <div className="text-[11px] text-[#6B7280]">
+              {lang === 'bn'
+                ? `মূল গন্তব্য ছিল: ${summary.destLabel}`
+                : `Original destination: ${summary.destLabel}`}
+            </div>
+          )}
+          {summary.gpsPointsCount < 2 && (
+            <div className="rounded-lg bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] text-[#92400E]">
+              {lang === 'bn'
+                ? 'পর্যাপ্ত জিপিএস চলাচল রেকর্ড হয়নি — তাই সর্বনিম্ন/পরিকল্পিত দূরত্ব অনুযায়ী হিসাব দেখানো হয়েছে।'
+                : 'Not enough GPS movement was recorded — showing minimum/planned reference fare.'}
+            </div>
           )}
         </div>
 

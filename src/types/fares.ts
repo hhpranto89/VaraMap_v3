@@ -318,12 +318,14 @@ export interface CompletedTripSummary {
   actualDurationMin: number;
   actualFare: number;
   usedChartFare: boolean;
-  isSimulated: boolean;
+  endedEarly: boolean;
+  gpsPointsCount: number;
   startedAt: number;
   endedAt: number;
   trackedPath: TrackedPoint[];
   originLabel: string;
   destLabel: string;
+  dropoffLabel: string;
 }
 
 export interface GoogleTransitStep {

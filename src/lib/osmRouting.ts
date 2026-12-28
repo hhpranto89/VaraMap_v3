@@ -71,7 +71,7 @@ async function fetchOsrmRoutes(
   timeoutMs = 8000
 ): Promise<RouteGeometryData> {
   const coords = `${origin.lng.toFixed(6)},${origin.lat.toFixed(6)};${destination.lng.toFixed(6)},${destination.lat.toFixed(6)}`;
-  const url = `${baseUrl}/${coords}?overview=full&geometries=geojson&alternatives=true&steps=true`;
+  const url = `${baseUrl}/${coords}?overview=full&geometries=geojson&alternatives=3&steps=true`;
 
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -118,15 +118,161 @@ async function fetchOsrmRoutes(
 }
 
 /**
- * Computes real road-snapped routes for DRIVING, TWO_WHEELER, and LOCAL
- * using 100% free, open-source OSRM servers (OpenStreetMap data).
- * Runs DRIVING and LOCAL requests IN PARALLEL to cut wait time in half.
+ * Fetches the strictly shortest direct road route using Valhalla (`shortest: true`).
+ * Unlike OSRM (which optimizes for fastest highway/flyover time and often loops around),
+ * Valhalla's `shortest: true` minimizes actual road distance along legal connecting streets.
+ */
+async function fetchValhallaDirectRoute(
+  origin: LocationPoint,
+  destination: LocationPoint,
+  costing: 'auto' | 'bicycle',
+  group: RoutingGroup,
+  travelModeUsed: string,
+  timeoutMs = 6000
+): Promise<RouteGeometryData | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  const costingOptions =
+    costing === 'auto'
+      ? {
+          auto: {
+            shortest: true,
+            use_tolls: 0.0,
+            use_ferry: 0.0,
+            service_penalty: 5000,
+            use_living_streets: 0.1,
+            ignore_closures: true,
+          },
+        }
+      : {
+          bicycle: {
+            shortest: true,
+            use_ferry: 0.0,
+            use_roads: 0.5,
+            bicycle_type: 'City',
+            ignore_closures: true,
+          },
+        };
+
+  try {
+    const res = await fetch('https://valhalla1.openstreetmap.de/route', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        locations: [
+          { lat: Number(origin.lat.toFixed(6)), lon: Number(origin.lng.toFixed(6)), type: 'break' },
+          {
+            lat: Number(destination.lat.toFixed(6)),
+            lon: Number(destination.lng.toFixed(6)),
+            type: 'break',
+          },
+        ],
+        costing,
+        costing_options: costingOptions,
+        directions_options: { units: 'kilometers' },
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      trip?: {
+        summary?: { length?: number; time?: number };
+        legs?: ValhallaLeg[];
+      };
+    };
+    const legs = json.trip?.legs;
+    const summary = json.trip?.summary;
+    if (!legs || legs.length === 0 || typeof summary?.length !== 'number') return null;
+
+    const path: Array<{ lat: number; lng: number }> = [];
+    const roadNames: string[] = [];
+    const seen = new Set<string>();
+    for (const leg of legs) {
+      if (leg.shape) {
+        appendUniquePath(path, decodePolyline6(leg.shape));
+      }
+      for (const m of leg.maneuvers ?? []) {
+        for (const sn of m.street_names ?? []) {
+          const clean = sn.trim();
+          if (!clean) continue;
+          const lk = clean.toLowerCase();
+          if (!seen.has(lk)) {
+            seen.add(lk);
+            roadNames.push(clean);
+          }
+        }
+      }
+    }
+    if (path.length < 2) return null;
+    const distMeters = Math.round(summary.length * 1000);
+    const durMillis = Math.max(60_000, Math.round((summary.time ?? summary.length * 180) * 1000));
+    return {
+      routingGroup: group,
+      travelModeUsed,
+      distanceMeters: distMeters,
+      durationMillis: durMillis,
+      path,
+      bounds: buildBoundsFromPath(path),
+      isEstimatedFallback: false,
+      alternatives: [],
+      isClosestSelected: true,
+      roadNames: roadNames.slice(0, 16),
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function pickShortestValidRoute(
+  candidates: Array<RouteGeometryData | null>,
+  origin: LocationPoint,
+  destination: LocationPoint
+): RouteGeometryData | null {
+  const straightM = distanceMeters(origin, destination);
+  const valid = candidates.filter(
+    (c): c is RouteGeometryData =>
+      Boolean(
+        c &&
+          !c.isEstimatedFallback &&
+          c.path.length >= 2 &&
+          c.distanceMeters > 0 &&
+          c.distanceMeters >= straightM * 0.75
+      )
+  );
+  if (valid.length === 0) return null;
+  valid.sort((a, b) => a.distanceMeters - b.distanceMeters);
+  const best = valid[0];
+  const mergedAlts = [
+    ...(best.alternatives ?? []),
+    ...valid
+      .slice(1)
+      .filter((other) => Math.abs(other.distanceMeters - best.distanceMeters) >= 120)
+      .map((other) => ({
+        distanceMeters: other.distanceMeters,
+        durationMillis: other.durationMillis,
+        path: other.path,
+      })),
+  ];
+  return {
+    ...best,
+    alternatives: mergedAlts.slice(0, 2),
+    isClosestSelected: true,
+  };
+}
+
+/**
+ * Computes direct shortest road routes for DRIVING, TWO_WHEELER, and LOCAL
+ * using 100% free OpenStreetMap routing servers (Valhalla `shortest: true` + OSRM `alternatives=3`).
+ * Always compares candidates and picks the strictly shortest valid direct road distance.
  */
 export async function computeAllOsmRoutes(
   origin: LocationPoint,
   destination: LocationPoint
 ): Promise<Record<RoutingGroup, RouteGeometryData>> {
-  const driveTask = fetchOsrmRoutes(
+  const driveOsrmTask = fetchOsrmRoutes(
     'https://router.project-osrm.org/route/v1/driving',
     origin,
     destination,
@@ -141,16 +287,25 @@ export async function computeAllOsmRoutes(
       'DRIVING',
       'OSM_CAR',
       5500
-    )
-  ).catch(() => buildStraightLineFallback(origin, destination, 'DRIVING'));
+    ).catch(() => null)
+  );
 
-  const localTask = fetchOsrmRoutes(
+  const driveValhallaTask = fetchValhallaDirectRoute(
+    origin,
+    destination,
+    'auto',
+    'DRIVING',
+    'VALHALLA_SHORTEST_AUTO',
+    6000
+  );
+
+  const localOsrmTask = fetchOsrmRoutes(
     'https://routing.openstreetmap.de/routed-bike/route/v1/driving',
     origin,
     destination,
     'LOCAL',
     'OSM_BIKE_LOCAL',
-    5000
+    5500
   )
     .then((r) => ({
       ...r,
@@ -158,28 +313,55 @@ export async function computeAllOsmRoutes(
     }))
     .catch(() => null);
 
-  const [driveRoute, fetchedLocal] = await Promise.all([driveTask, localTask]);
+  const localValhallaTask = fetchValhallaDirectRoute(
+    origin,
+    destination,
+    'bicycle',
+    'LOCAL',
+    'VALHALLA_SHORTEST_LOCAL',
+    6000
+  ).then((r) =>
+    r
+      ? {
+          ...r,
+          durationMillis: Math.max(60_000, Math.round((r.distanceMeters / 1000 / 11) * 3600_000)),
+        }
+      : null
+  );
+
+  const [driveOsrm, driveValhalla, localOsrm, localValhalla] = await Promise.all([
+    driveOsrmTask,
+    driveValhallaTask,
+    localOsrmTask,
+    localValhallaTask,
+  ]);
+
+  const driveRoute =
+    pickShortestValidRoute([driveValhalla, driveOsrm], origin, destination) ??
+    buildStraightLineFallback(origin, destination, 'DRIVING');
 
   const twoWheelerRoute: RouteGeometryData = {
     ...driveRoute,
     routingGroup: 'TWO_WHEELER',
     travelModeUsed: driveRoute.isEstimatedFallback
       ? 'ESTIMATED_ROAD'
-      : 'OSM_TWO_WHEELER',
+      : 'OSM_TWO_WHEELER_SHORTEST',
     durationMillis: Math.max(60_000, Math.round(driveRoute.durationMillis * 0.82)),
   };
 
-  const localRoute: RouteGeometryData = fetchedLocal ?? {
-    ...driveRoute,
-    routingGroup: 'LOCAL',
-    travelModeUsed: driveRoute.isEstimatedFallback
-      ? 'ESTIMATED_ROAD'
-      : 'OSM_LOCAL_REF',
-    durationMillis: Math.max(
-      60_000,
-      Math.round((driveRoute.distanceMeters / 1000 / 10) * 3600_000)
-    ),
-  };
+  // For Rickshaw / E-Rickshaw / Local, pick strictly the shortest valid direct route (comparing local bike + driving)
+  const localRoute: RouteGeometryData =
+    pickShortestValidRoute([localValhalla, localOsrm, driveRoute], origin, destination) ?? {
+      ...driveRoute,
+      routingGroup: 'LOCAL',
+      travelModeUsed: driveRoute.isEstimatedFallback
+        ? 'ESTIMATED_ROAD'
+        : 'OSM_LOCAL_REF',
+      durationMillis: Math.max(
+        60_000,
+        Math.round((driveRoute.distanceMeters / 1000 / 10) * 3600_000)
+      ),
+    };
 
   return {
     DRIVING: driveRoute,
