@@ -615,7 +615,7 @@ export function matchMetroTrip(
   if (!metroLines || metroLines.length === 0) return null;
 
   const crowKm = haversineKm(origin.lat, origin.lng, destination.lat, destination.lng);
-  if (crowKm < 0.8) return null;
+  if (crowKm < 0.7) return null;
 
   let best: { match: MetroTripMatch; score: number } | null = null;
 
@@ -639,9 +639,11 @@ export function matchMetroTrip(
     const railDistanceKm = Number(
       Math.max(0.8, Math.abs(dNear.stop.kmFromStart - oNear.stop.kmFromStart)).toFixed(1)
     );
-    if (railDistanceKm < 2.2) continue;
+    const bothNearStation = oNear.distanceKm <= 0.65 && dNear.distanceKm <= 0.65;
+    if (railDistanceKm < 0.8 || (!bothNearStation && railDistanceKm < 1.8)) continue;
     const totalFeederGap = oNear.distanceKm + dNear.distanceKm;
-    if (totalFeederGap > railDistanceKm * 0.68) continue;
+    if (!bothNearStation && totalFeederGap > railDistanceKm * 0.72) continue;
+    if (bothNearStation && totalFeederGap > 1.1) continue;
     if (totalFeederGap * 1.22 + railDistanceKm > Math.max(crowKm * 1.42 + 0.8, 3.0)) continue;
 
     const matrixMetroFare = lookupFareFromMatrix(line.fareMatrix, oNear.index, dNear.index);

@@ -568,6 +568,47 @@ export function FareComparisonList({
                                         {leg.roadNames.slice(0, 3).join(' → ')}
                                       </div>
                                     )}
+                                    {(() => {
+                                      if (!isBusLeg) return null;
+                                      const regList =
+                                        (lang === 'bn' ? leg.operatorsBn : leg.operators) ?? [];
+                                      const womenList =
+                                        (lang === 'bn'
+                                          ? leg.womenOnlyOperatorsBn
+                                          : leg.womenOnlyOperators) ?? [];
+                                      const totalOps = regList.length + womenList.length;
+                                      if (totalOps <= 1 && womenList.length === 0) return null;
+                                      return (
+                                        <div className="mt-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1.5">
+                                          <div className="mb-1 text-[9.5px] font-bold text-[#475569]">
+                                            {lang === 'bn'
+                                              ? `এই রুটের সব বাস (${formatNum(totalOps, lang)}টি):`
+                                              : `All buses on this route (${totalOps}):`}
+                                          </div>
+                                          <div className="flex flex-wrap gap-1">
+                                            {regList.map((op) => (
+                                              <span
+                                                key={`${journey.id}-${idx}-op-${op}`}
+                                                className="rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[9.5px] font-medium leading-tight text-[#1E293B]"
+                                              >
+                                                {op}
+                                              </span>
+                                            ))}
+                                            {womenList.map((op) => (
+                                              <span
+                                                key={`${journey.id}-${idx}-wop-${op}`}
+                                                className="rounded border border-[#FBCFE8] bg-[#FDF2F8] px-1.5 py-0.5 text-[9.5px] font-medium leading-tight text-[#9D174D]"
+                                              >
+                                                {op}{' '}
+                                                <span className="font-semibold">
+                                                  {lang === 'bn' ? '(শুধু নারী)' : '(Women-only)'}
+                                                </span>
+                                              </span>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
                                   </div>
                                   <div
                                     className="shrink-0 text-[12px] font-extrabold leading-tight"

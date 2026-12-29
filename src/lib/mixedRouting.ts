@@ -23,6 +23,67 @@ import type {
   LocationPoint,
 } from '../types/fares';
 
+const BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+function toBnDigits(value: number): string {
+  return String(value).replace(/\d/g, (d) => BN_DIGITS[Number(d)] ?? d);
+}
+
+function isWomenOnlyBus(bus: DhakaDirectoryBus): boolean {
+  return /women|ladies|female|নারী|মহিলা/i.test(`${bus.en} ${bus.bn} ${bus.svc ?? ''}`);
+}
+
+/**
+ * Strips trailing directional route parentheses like "(Mirpur 12–Jatrabari)"
+ * so opposite-direction entries of the same operator deduplicate cleanly.
+ */
+function stripRouteParens(raw: string): string {
+  const cleaned = raw.replace(/\s*\([^)]*[–—-][^)]*\)\s*$/u, '').trim();
+  return cleaned || raw.trim();
+}
+
+function compareBusPriority(a: MatchedDirectoryBus, b: MatchedDirectoryBus): number {
+  const womenDiff = Number(isWomenOnlyBus(a.bus)) - Number(isWomenOnlyBus(b.bus));
+  if (womenDiff !== 0) return womenDiff;
+  return a.totalFare - b.totalFare || a.stopCount - b.stopCount;
+}
+
+function pushUniqueStrings(target: string[], items: string[]): string[] {
+  const seen = new Set(target.map((s) => s.trim().toLowerCase()));
+  for (const raw of items) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    target.push(clean);
+  }
+  return target;
+}
+
+function formatOperatorPreview(
+  regularOps: string[],
+  womenOnlyOps: string[],
+  maxShown: number,
+  isBn: boolean,
+  isAc: boolean
+): string {
+  const pool = regularOps.length > 0 ? regularOps : womenOnlyOps;
+  if (pool.length === 0) return isBn ? 'বাস' : 'Bus';
+  const shown = pool.slice(0, maxShown).join(' / ');
+  const extraCount = pool.length - Math.min(pool.length, maxShown) + (regularOps.length > 0 ? womenOnlyOps.length : 0);
+  const base =
+    extraCount > 0
+      ? isBn
+        ? `${shown} +${toBnDigits(extraCount)}টি`
+        : `${shown} +${extraCount}`
+      : shown;
+  if (isAc && !/^(AC Bus|এসি বাস)/i.test(base)) {
+    return isBn ? `এসি বাস (${base})` : `AC Bus (${base})`;
+  }
+  return base;
+}
+
 function finalizeBounds(points: Array<{ lat: number; lng: number }>) {
   let north = -90;
   let south = 90;
@@ -226,11 +287,14 @@ function buildDirectoryBusLeg(
   const canonicalFare = busRule
     ? calculateSimpleFareForRule(busRule, distKm, durationMin).fare
     : match.estimatedFare;
+  const womenOnly = isWomenOnlyBus(match.bus);
+  const cleanEn = stripRouteParens(match.bus.en);
+  const cleanBn = stripRouteParens(match.bus.bn);
   return {
     mode: isAc ? 'bus_ac' : 'bus_non_ac',
-    label: isAc ? `AC Bus (${match.bus.en})` : match.bus.en,
-    labelBn: isAc ? `এসি বাস (${match.bus.bn})` : match.bus.bn,
-    routeCode: match.bus.bn,
+    label: isAc ? `AC Bus (${cleanEn})` : cleanEn,
+    labelBn: isAc ? `এসি বাস (${cleanBn})` : cleanBn,
+    routeCode: cleanBn,
     fromName: match.fromStop,
     fromNameBn: match.fromStopBn || match.fromStop,
     toName: match.toStop,
@@ -246,6 +310,10 @@ function buildDirectoryBusLeg(
     stops: match.stopsBetween,
     stopsBn: match.stopsBetweenBn,
     isFeeder: false,
+    operators: womenOnly ? [] : [cleanEn],
+    operatorsBn: womenOnly ? [] : [cleanBn],
+    womenOnlyOperators: womenOnly ? [cleanEn] : [],
+    womenOnlyOperatorsBn: womenOnly ? [cleanBn] : [],
   };
 }
 
@@ -439,12 +507,35 @@ function buildMetroPlusBusJourneys(
       const busMatches = matchDirectoryBusesForTrip(origin, hubPoint, fares, Math.max(1.5, hub.dFromO * 1.25), busList);
       const validBuses = busMatches
         .filter((m) => (m.originWalkKm ?? 0) + (m.destWalkKm ?? 0) <= 1.2)
-        .sort((a, b) => a.totalFare - b.totalFare || a.stopCount - b.stopCount);
+        .sort(compareBusPriority);
       const bestBus = validBuses[0];
       if (!bestBus) continue;
 
       const busLeg = buildDirectoryBusLeg(bestBus, origin, hubPoint, fares);
       if (!busLeg || busLeg.distanceKm < 1.0) continue;
+      const sameCorridor = validBuses.filter(
+        (m) => m.isAc === bestBus.isAc && m.fromStop === bestBus.fromStop && m.toStop === bestBus.toStop
+      );
+      const regEn: string[] = [...(busLeg.operators ?? [])];
+      const regBn: string[] = [...(busLeg.operatorsBn ?? [])];
+      const wEn: string[] = [...(busLeg.womenOnlyOperators ?? [])];
+      const wBn: string[] = [...(busLeg.womenOnlyOperatorsBn ?? [])];
+      for (const m of sameCorridor) {
+        if (isWomenOnlyBus(m.bus)) {
+          pushUniqueStrings(wEn, [stripRouteParens(m.bus.en)]);
+          pushUniqueStrings(wBn, [stripRouteParens(m.bus.bn)]);
+        } else {
+          pushUniqueStrings(regEn, [stripRouteParens(m.bus.en)]);
+          pushUniqueStrings(regBn, [stripRouteParens(m.bus.bn)]);
+        }
+      }
+      busLeg.operators = regEn;
+      busLeg.operatorsBn = regBn;
+      busLeg.womenOnlyOperators = wEn;
+      busLeg.womenOnlyOperatorsBn = wBn;
+      busLeg.label = formatOperatorPreview(regEn, wEn, 2, false, bestBus.isAc);
+      busLeg.labelBn = formatOperatorPreview(regBn, wBn, 2, true, bestBus.isAc);
+      busLeg.routeCode = busLeg.labelBn;
 
       const metroLeg = makeMetroLeg(hub.idx, dNearSt.index);
       const firstFeeder = makeDefaultFeeder(
@@ -542,12 +633,35 @@ function buildMetroPlusBusJourneys(
       const busMatches = matchDirectoryBusesForTrip(hubPoint, destination, fares, Math.max(1.5, hub.dToD * 1.25), busList);
       const validBuses = busMatches
         .filter((m) => (m.originWalkKm ?? 0) + (m.destWalkKm ?? 0) <= 1.2)
-        .sort((a, b) => a.totalFare - b.totalFare || a.stopCount - b.stopCount);
+        .sort(compareBusPriority);
       const bestBus = validBuses[0];
       if (!bestBus) continue;
 
       const busLeg = buildDirectoryBusLeg(bestBus, hubPoint, destination, fares);
       if (!busLeg || busLeg.distanceKm < 1.0) continue;
+      const sameCorridor = validBuses.filter(
+        (m) => m.isAc === bestBus.isAc && m.fromStop === bestBus.fromStop && m.toStop === bestBus.toStop
+      );
+      const regEn: string[] = [...(busLeg.operators ?? [])];
+      const regBn: string[] = [...(busLeg.operatorsBn ?? [])];
+      const wEn: string[] = [...(busLeg.womenOnlyOperators ?? [])];
+      const wBn: string[] = [...(busLeg.womenOnlyOperatorsBn ?? [])];
+      for (const m of sameCorridor) {
+        if (isWomenOnlyBus(m.bus)) {
+          pushUniqueStrings(wEn, [stripRouteParens(m.bus.en)]);
+          pushUniqueStrings(wBn, [stripRouteParens(m.bus.bn)]);
+        } else {
+          pushUniqueStrings(regEn, [stripRouteParens(m.bus.en)]);
+          pushUniqueStrings(regBn, [stripRouteParens(m.bus.bn)]);
+        }
+      }
+      busLeg.operators = regEn;
+      busLeg.operatorsBn = regBn;
+      busLeg.womenOnlyOperators = wEn;
+      busLeg.womenOnlyOperatorsBn = wBn;
+      busLeg.label = formatOperatorPreview(regEn, wEn, 2, false, bestBus.isAc);
+      busLeg.labelBn = formatOperatorPreview(regBn, wBn, 2, true, bestBus.isAc);
+      busLeg.routeCode = busLeg.labelBn;
 
       const metroLeg = makeMetroLeg(oNearSt.index, hub.idx);
       const firstFeeder = makeDefaultFeeder(
@@ -739,12 +853,10 @@ export function buildEfficientMixedJourneys(
   // 1) Base chart journeys (Metro + chart buses + conditional chart 2-bus transfers)
   const baseJourneys = buildConnectedJourneys(origin, destination, fares, 'auto');
 
-  // 2) Best 2026 Directory Direct & Access-Bridge Buses (reject absurd detours when shorter direct bus exists!)
+  // 2) Best 2026 Directory Direct & Access-Bridge Buses (keep ALL matching corridor buses, regular ahead of women-only!)
   const dirJourneysRaw: ConnectedJourney[] = [];
-  const sortedDirect = [...directBuses].sort(
-    (a, b) => a.totalFare - b.totalFare || a.stopCount - b.stopCount
-  );
-  for (const m of sortedDirect.slice(0, 8)) {
+  const sortedDirect = [...directBuses].sort(compareBusPriority);
+  for (const m of sortedDirect) {
     const j = buildDirectoryBusJourney(m, origin, destination, fares, 'dirbus');
     if (j) dirJourneysRaw.push(j);
   }
@@ -753,12 +865,10 @@ export function buildEfficientMixedJourneys(
   const dirJourneys: ConnectedJourney[] =
     cleanDirectJourneys.length > 0 ? cleanDirectJourneys : dirJourneysRaw;
 
-  const sortedBridge = [...bridgeBuses].sort(
-    (a, b) => a.totalFare - b.totalFare || a.stopCount - b.stopCount
-  );
+  const sortedBridge = [...bridgeBuses].sort(compareBusPriority);
   if (dirJourneys.length === 0 && sortedBridge.length > 0) {
     const brRaw: ConnectedJourney[] = [];
-    for (const m of sortedBridge.slice(0, 5)) {
+    for (const m of sortedBridge.slice(0, 20)) {
       const j = buildDirectoryBusJourney(m, origin, destination, fares, 'bridge');
       if (j) brRaw.push(j);
     }
@@ -948,24 +1058,38 @@ export function buildEfficientMixedJourneys(
       ) {
         const exLeg = existing.legs[existingBusIdx];
         const nxLeg = j.legs[nextBusIdx];
-        const exPartsBn = exLeg.labelBn.split(' / ').map((s) => s.trim());
-        const nxNameBn = shortMainName(nxLeg, true);
-        const exPartsEn = exLeg.label.split(' / ').map((s) => s.trim());
-        const nxNameEn = shortMainName(nxLeg, false);
+
+        const regEn = pushUniqueStrings(
+          [...(exLeg.operators ?? [])],
+          nxLeg.operators ?? []
+        );
+        const regBn = pushUniqueStrings(
+          [...(exLeg.operatorsBn ?? [])],
+          nxLeg.operatorsBn ?? []
+        );
+        const womenEn = pushUniqueStrings(
+          [...(exLeg.womenOnlyOperators ?? [])],
+          nxLeg.womenOnlyOperators ?? []
+        );
+        const womenBn = pushUniqueStrings(
+          [...(exLeg.womenOnlyOperatorsBn ?? [])],
+          nxLeg.womenOnlyOperatorsBn ?? []
+        );
+
+        const isAc = exLeg.mode === 'bus_ac' || nxLeg.mode === 'bus_ac';
+        const mergedLabelEn =
+          regEn.length > 0 || womenEn.length > 0
+            ? formatOperatorPreview(regEn, womenEn, 3, false, isAc)
+            : exLeg.label;
+        const mergedLabelBn =
+          regBn.length > 0 || womenBn.length > 0
+            ? formatOperatorPreview(regBn, womenBn, 3, true, isAc)
+            : exLeg.labelBn;
 
         // If the new bus runs the same corridor stops in a SHORTER distance/fare, adopt its geometry & fare!
         const nextIsBetter =
           nxLeg.distanceKm + 0.4 < exLeg.distanceKm ||
           (Math.abs(nxLeg.distanceKm - exLeg.distanceKm) <= 0.4 && nxLeg.fare < exLeg.fare);
-
-        const mergedLabelBn =
-          exPartsBn.length < 3 && !exPartsBn.includes(nxNameBn)
-            ? `${exLeg.labelBn} / ${nxNameBn}`
-            : exLeg.labelBn;
-        const mergedLabelEn =
-          exPartsBn.length < 3 && !exPartsBn.includes(nxNameBn)
-            ? `${exLeg.label} / ${nxNameEn}`
-            : exLeg.label;
 
         if (nextIsBetter) {
           existing.legs[existingBusIdx] = {
@@ -973,6 +1097,10 @@ export function buildEfficientMixedJourneys(
             labelBn: mergedLabelBn,
             label: mergedLabelEn,
             routeCode: mergedLabelBn,
+            operators: regEn,
+            operatorsBn: regBn,
+            womenOnlyOperators: womenEn,
+            womenOnlyOperatorsBn: womenBn,
           };
           existing.totalDistanceKm = Number(existing.legs.reduce((s, l) => s + l.distanceKm, 0).toFixed(1));
           existing.totalDurationMin = Math.round(existing.legs.reduce((s, l) => s + l.durationMin, 0));
@@ -981,18 +1109,26 @@ export function buildEfficientMixedJourneys(
           exLeg.labelBn = mergedLabelBn;
           exLeg.label = mergedLabelEn;
           exLeg.routeCode = mergedLabelBn;
+          exLeg.operators = regEn;
+          exLeg.operatorsBn = regBn;
+          exLeg.womenOnlyOperators = womenEn;
+          exLeg.womenOnlyOperatorsBn = womenBn;
         }
-        if (!exPartsEn.includes(nxNameEn)) {
-          existing.title = buildCleanTitle(existing.legs, false);
-        }
-        existing.titleBn = buildCleanTitle(existing.legs, true);
+        existing.title = buildCleanTitle(existing.legs, false, existing.kind);
+        existing.titleBn = buildCleanTitle(existing.legs, true, existing.kind);
       }
       return;
     }
 
     const cleaned: ConnectedJourney = {
       ...j,
-      legs: j.legs.map((l) => ({ ...l })),
+      legs: j.legs.map((l) => ({
+        ...l,
+        operators: l.operators ? [...l.operators] : undefined,
+        operatorsBn: l.operatorsBn ? [...l.operatorsBn] : undefined,
+        womenOnlyOperators: l.womenOnlyOperators ? [...l.womenOnlyOperators] : undefined,
+        womenOnlyOperatorsBn: l.womenOnlyOperatorsBn ? [...l.womenOnlyOperatorsBn] : undefined,
+      })),
     };
     cleaned.title = buildCleanTitle(cleaned.legs, false, cleaned.kind);
     cleaned.titleBn = buildCleanTitle(cleaned.legs, true, cleaned.kind);
@@ -1001,11 +1137,13 @@ export function buildEfficientMixedJourneys(
   };
 
   // Enforce Dhaka Metro Rail (MRT-6) operating schedule for the chosen day/time!
-  // On short trips (<= 6.5 km) where a direct bus already exists cleanly, skip detouring/overpriced Metro options.
+  // Never suppress Metro or Metro+Bus solely because Metro costs ৳20 vs a ৳10 bus;
+  // only drop genuinely absurd detouring rail paths.
   const metroStatus = getMetroOperatingStatus(departureTime);
   const cheapestDirect = dirJourneys.length > 0
     ? [...dirJourneys].sort((a, b) => a.totalFare - b.totalFare)[0]
     : null;
+  const baseDistRef = roadDistanceKm > 0 ? roadDistanceKm : crowKm * 1.22;
   const directIsShortClean = Boolean(
     cheapestDirect &&
       crowKm <= 6.5 &&
@@ -1016,8 +1154,7 @@ export function buildEfficientMixedJourneys(
       if (
         directIsShortClean &&
         cheapestDirect &&
-        (j.totalDistanceKm >= cheapestDirect.totalDistanceKm + 1.0 ||
-          j.totalFare >= cheapestDirect.totalFare * 1.8)
+        j.totalDistanceKm > Math.max(cheapestDirect.totalDistanceKm + 1.8, baseDistRef * 1.4 + 1.0)
       ) {
         continue;
       }
@@ -1027,8 +1164,7 @@ export function buildEfficientMixedJourneys(
       if (
         directIsShortClean &&
         cheapestDirect &&
-        (j.totalDistanceKm >= cheapestDirect.totalDistanceKm + 1.0 ||
-          j.totalFare >= cheapestDirect.totalFare * 1.5)
+        j.totalDistanceKm > Math.max(cheapestDirect.totalDistanceKm + 1.8, baseDistRef * 1.4 + 1.2)
       ) {
         continue;
       }

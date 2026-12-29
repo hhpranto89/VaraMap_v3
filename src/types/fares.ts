@@ -246,6 +246,10 @@ export interface ConnectedLeg {
   stopsBn?: string[];
   isFeeder?: boolean;
   roadNames?: string[];
+  operators?: string[];
+  operatorsBn?: string[];
+  womenOnlyOperators?: string[];
+  womenOnlyOperatorsBn?: string[];
 }
 
 export interface ConnectedJourney {
