@@ -272,7 +272,7 @@ export const UI_COPY = {
       'Reference fares, formulas, and bus/metro charts are loaded from an editable monthly JSON file so rates remain transparent and easy to update whenever government notices change.',
     aboutFeaturesHeading: 'Key features',
     aboutContactNote:
-      'Have a complaint, feedback, route correction, or feature suggestion? Reach out directly via email or visit the website.',
+      'Have a complaint, feedback, route correction, or feature suggestion? Reach out via Facebook, YouTube, or the website.',
     developedBy: 'Developed by',
     emailBtn: 'Email',
     websiteBtn: 'Website',
@@ -500,7 +500,7 @@ export const UI_COPY = {
       'সকল ভাড়ার হার, সূত্র ও বাস/মেট্রো চার্ট একটি সম্পাদনাযোগ্য মাসিক JSON ফাইল থেকে লোড হয়—সরকার ভাড়া পরিবর্তন করলে নতুন JSON আপডেট করলেই পুরো অ্যাপের হিসাব আপডেট হয়ে যায়।',
     aboutFeaturesHeading: 'অ্যাপের মূল সুবিধাসমূহ',
     aboutContactNote:
-      'যেকোনো অভিযোগ, মতামত, ভাড়ার সংশোধনী বা পরামর্শ জানাতে সরাসরি ইমেইল করুন অথবা ওয়েবসাইট ভিজিট করুন।',
+      'যেকোনো অভিযোগ, মতামত, ভাড়ার সংশোধনী বা পরামর্শ জানাতে ফেসবুক, ইউটিউব অথবা ওয়েবসাইটে যোগাযোগ করুন।',
     developedBy: 'Developed by',
     emailBtn: 'ইমেইল',
     websiteBtn: 'ওয়েবসাইট',

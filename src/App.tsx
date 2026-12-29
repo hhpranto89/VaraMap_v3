@@ -9,11 +9,9 @@ import {
   ChevronUp,
   CornerUpRight,
   FileText,
-  Globe,
   Info,
   Loader2,
   LocateFixed,
-  Mail,
   Map as MapIcon,
   MapPin,
   Menu,
@@ -24,6 +22,7 @@ import {
 import { AboutUsView } from './components/AboutUsView';
 import { AdminStudioView } from './components/AdminStudioView';
 import { BusRoutesView } from './components/BusRoutesView';
+import { DeveloperBrandBlock } from './components/DeveloperBrandBlock';
 import { DhakaMapPanel, type PinMode } from './components/DhakaMapPanel';
 import { FareComparisonList } from './components/FareComparisonList';
 import { GoogleMapsIcon } from './components/GoogleMapsIcon';
@@ -1633,54 +1632,9 @@ export default function App() {
                   {/* PWA Browser Install Button */}
                   <PWAInstallButton lang={lang} />
 
-                  {/* Developer Attribution: ExamAi width strictly matches "Developed by" */}
-                  <div className="border-t border-[#ECEFF1] pt-2.5">
-                    <div className="flex flex-col items-center">
-                      <div className="w-[100px] text-center">
-                        <div className="text-[11px] font-medium leading-none tracking-[0.04em] text-[#5F6368]">
-                          {copy.developedBy}
-                        </div>
-                        <svg
-                          viewBox="0 0 100 25"
-                          className="mt-0.5 block h-auto w-full"
-                          role="img"
-                          aria-label="ExamAi"
-                        >
-                          <text
-                            x="50"
-                            y="20"
-                            textAnchor="middle"
-                            textLength="100"
-                            lengthAdjust="spacingAndGlyphs"
-                            fill="#066F4E"
-                            fontFamily="Plus Jakarta Sans, sans-serif"
-                            fontWeight="800"
-                            fontSize="23"
-                          >
-                            ExamAi
-                          </text>
-                        </svg>
-                      </div>
-                    </div>
-
-                    <div className="mt-2 grid grid-cols-2 gap-1.5">
-                      <a
-                        href="mailto:hhpranto89@gmail.com?subject=VaraMap%20Feedback"
-                        className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-[#DADCE0] bg-white px-2 text-[11px] font-semibold text-[#111827] transition-colors hover:bg-[#F1F3F4]"
-                      >
-                        <Mail className="h-3.5 w-3.5 shrink-0 text-[#066F4E]" />
-                        <span>{copy.emailBtn}</span>
-                      </a>
-                      <a
-                        href="https://examai-org.github.io/"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-lg border border-[#DADCE0] bg-white px-2 text-[11px] font-semibold text-[#111827] transition-colors hover:bg-[#F1F3F4]"
-                      >
-                        <Globe className="h-3.5 w-3.5 shrink-0 text-[#1A73E8]" />
-                        <span>{copy.websiteBtn}</span>
-                      </a>
-                    </div>
+                  {/* Developer Attribution */}
+                  <div className="border-t border-[#ECEFF1] pt-3">
+                    <DeveloperBrandBlock compact />
                   </div>
                 </div>
               </div>
