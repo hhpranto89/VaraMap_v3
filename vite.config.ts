@@ -27,7 +27,7 @@ export default defineConfig(() => {
           description:
             'Calculate and compare reference transport fares, routes, Metro Rail charts, and multi-leg trips across Dhaka.',
           theme_color: '#1A73E8',
-          background_color: '#F6F8F9',
+          background_color: '#FFFFFF',
           display: 'standalone',
           orientation: 'portrait',
           start_url: './',
