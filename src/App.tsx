@@ -88,11 +88,12 @@ type AppRoute = 'calculator' | 'routes' | 'fares' | 'admin' | 'about';
 type SheetSnap = 'peek' | 'half' | 'full';
 
 function getInitialRoute(): AppRoute {
-  const path = window.location.pathname.replace(/\/+$/, '');
-  if (path === '/admin') return 'admin';
-  if (path === '/routes') return 'routes';
-  if (path === '/fares') return 'fares';
-  if (path === '/about') return 'about';
+  const hash = window.location.hash.replace(/^#/, '').replace(/\/+$/, '');
+  const candidate = hash || window.location.pathname.replace(/\/+$/, '');
+  if (candidate === '/admin') return 'admin';
+  if (candidate === '/routes') return 'routes';
+  if (candidate === '/fares') return 'fares';
+  if (candidate === '/about') return 'about';
   return 'calculator';
 }
 
@@ -215,9 +216,13 @@ export default function App() {
   }, [lang]);
 
   useEffect(() => {
-    const onPopState = () => setRoute(getInitialRoute());
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    const onRouteChange = () => setRoute(getInitialRoute());
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
+    return () => {
+      window.removeEventListener('popstate', onRouteChange);
+      window.removeEventListener('hashchange', onRouteChange);
+    };
   }, []);
 
   // Auto-dismiss transient toast notices after 5s
@@ -230,18 +235,26 @@ export default function App() {
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next);
     setMenuOpen(false);
-    const nextPath =
+    const nextHash =
       next === 'admin'
-        ? '/admin'
+        ? '#/admin'
         : next === 'routes'
-          ? '/routes'
+          ? '#/routes'
           : next === 'fares'
-            ? '/fares'
+            ? '#/fares'
             : next === 'about'
-              ? '/about'
-              : '/';
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState({}, '', nextPath);
+              ? '#/about'
+              : '';
+    if (nextHash) {
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      }
+    } else if (window.location.hash) {
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${window.location.search}`
+      );
     }
   }, []);
 
@@ -1512,7 +1525,7 @@ export default function App() {
               <div className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB] px-4 py-3">
                 <div className="flex items-center gap-2.5">
                   <img
-                    src="/varamap-logo.png"
+                    src="./varamap-logo.png"
                     alt="VaraMap logo"
                     className="h-8 w-8 rounded-lg object-cover shadow-sm"
                   />
