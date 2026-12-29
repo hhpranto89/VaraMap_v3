@@ -20,8 +20,8 @@ export function DeveloperBrandBlock({ compact = false }: DeveloperBrandBlockProp
       </div>
 
       <div
-        className={`mt-1 select-none font-black leading-none tracking-[0.22em] text-[#066F4E] pl-[0.22em] ${
-          compact ? 'text-[32px]' : 'text-[38px]'
+        className={`mt-1 select-none font-['Plus_Jakarta_Sans',sans-serif] font-extrabold leading-none tracking-[0.22em] text-[#066F4E] pl-[0.22em] ${
+          compact ? 'text-[27px]' : 'text-[33px]'
         }`}
         aria-label="ExamAi"
       >
