@@ -1,5 +1,6 @@
 import type { CachedTariffRecord, FaresConfig, SyncResult } from '../types/fares';
 import { DHAKA_STOP_COORDS } from './dhakaStopCoords';
+import { applyVerifiedMrt6Coords } from './mrt6Track';
 import { getCachedOsmStop } from './osmServices';
 
 const DB_NAME = 'dhaka-fare-tracker-db';
@@ -157,7 +158,7 @@ export function validateFaresConfig(input: unknown): { valid: boolean; error?: s
     }
   }
 
-  return { valid: true, data: input as FaresConfig };
+  return { valid: true, data: applyVerifiedMrt6Coords(input as FaresConfig) };
 }
 
 function openDb(): Promise<IDBDatabase | null> {
@@ -197,7 +198,7 @@ async function readCachedTariff(): Promise<CachedTariffRecord | null> {
       }
     });
     if (idbRecord && validateFaresConfig(idbRecord.data).valid) {
-      return idbRecord;
+      return { ...idbRecord, data: applyVerifiedMrt6Coords(idbRecord.data) };
     }
   }
 
@@ -206,7 +207,7 @@ async function readCachedTariff(): Promise<CachedTariffRecord | null> {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedTariffRecord;
     if (parsed && validateFaresConfig(parsed.data).valid) {
-      return parsed;
+      return { ...parsed, data: applyVerifiedMrt6Coords(parsed.data) };
     }
   } catch {
     // ignore corrupted cache

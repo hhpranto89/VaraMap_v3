@@ -87,7 +87,7 @@ export interface OsmTransitFeature {
   name: string;
   nameBn?: string;
   nameEn?: string;
-  kind: 'bus_stop' | 'bus_station' | 'metro_station' | 'ferry_terminal';
+  kind: 'bus_stop' | 'bus_station' | 'metro_station' | 'metro_exit' | 'ferry_terminal';
   osmUrl: string;
 }
 
@@ -258,6 +258,42 @@ export async function reverseGeocodeOsm(
       area,
       displayName: data.display_name ?? main,
       osmUrl: buildOsmUrl(data.osm_type, data.osm_id, lat, lng),
+    };
+    reverseCache.set(key, result);
+    saveReverseCache();
+    return result;
+  } catch {
+    // Fall through to Photon reverse geocoding backup
+  }
+
+  try {
+    const pUrl = `https://photon.komoot.io/reverse?lat=${lat.toFixed(6)}&lon=${lng.toFixed(6)}`;
+    const pRes = await fetch(pUrl, { signal });
+    if (!pRes.ok) return null;
+    const pJson = (await pRes.json()) as {
+      features?: Array<{
+        properties?: {
+          osm_id?: number;
+          osm_type?: string;
+          name?: string;
+          street?: string;
+          district?: string;
+          suburb?: string;
+          city?: string;
+        };
+      }>;
+    };
+    const prop = pJson.features?.[0]?.properties;
+    if (!prop) return null;
+    const main = (prop.name || prop.street || prop.district || prop.suburb || '').trim();
+    if (!main) return null;
+    const area = prop.district || prop.suburb || prop.city;
+    const result: OsmReverseResult = {
+      name: main,
+      road: prop.street,
+      area,
+      displayName: [prop.name, prop.street, area].filter(Boolean).join(', ') || main,
+      osmUrl: buildOsmUrl(prop.osm_type, prop.osm_id, lat, lng),
     };
     reverseCache.set(key, result);
     saveReverseCache();
@@ -545,9 +581,16 @@ export async function resolveBusStopsOnOsm(
 const overpassCache = new Map<string, { ts: number; features: OsmTransitFeature[] }>();
 const OVERPASS_TTL_MS = 10 * 60 * 1000;
 
+const OVERPASS_ENDPOINTS = [
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://lz4.overpass-api.de/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
+];
+
 /**
- * Fetches REAL bus stops, bus terminals, MRT-6 Metro stations, and ferry terminals
- * inside the current map viewport directly from OpenStreetMap via Overpass API.
+ * Fetches REAL bus stops, public_transport platforms/stop positions, bus terminals,
+ * MRT-6 Metro stations, subway entrances/exits, and ferry terminals inside the current
+ * map viewport directly from OpenStreetMap via Overpass API with multi-mirror fallback.
  */
 export async function fetchNearbyOsmTransitStops(
   south: number,
@@ -569,64 +612,106 @@ export async function fetchNearbyOsmTransitStops(
 
   const query = `[out:json][timeout:14];(
     node["highway"="bus_stop"](${s},${w},${n},${e});
+    node["public_transport"="platform"]["bus"="yes"](${s},${w},${n},${e});
+    node["public_transport"="stop_position"]["bus"="yes"](${s},${w},${n},${e});
     node["amenity"="bus_station"](${s},${w},${n},${e});
     node["railway"="station"](${s},${w},${n},${e});
+    node["railway"="subway_entrance"](${s},${w},${n},${e});
     node["amenity"="ferry_terminal"](${s},${w},${n},${e});
-  );out 180;`;
+  );out 240;`;
 
-  try {
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-        Accept: 'application/json',
-      },
-      body: `data=${encodeURIComponent(query)}`,
-      signal,
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      elements?: Array<{
-        type: string;
-        id: number;
-        lat?: number;
-        lon?: number;
-        tags?: Record<string, string>;
-      }>;
-    };
-    const features: OsmTransitFeature[] = [];
-    for (const el of data.elements ?? []) {
-      if (typeof el.lat !== 'number' || typeof el.lon !== 'number') continue;
-      const tags = el.tags ?? {};
-      const nameBn = tags['name:bn'];
-      const nameEn = tags['name:en'];
-      const rawName = (tags.name || nameBn || nameEn || '').trim();
-      const kind: OsmTransitFeature['kind'] =
-        tags.railway === 'station'
+  let elements: Array<{
+    type: string;
+    id: number;
+    lat?: number;
+    lon?: number;
+    tags?: Record<string, string>;
+  }> | null = null;
+
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    if (signal?.aborted) return [];
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          Accept: 'application/json',
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        signal,
+      });
+      if (!res.ok) continue;
+      const contentType = res.headers.get('content-type') ?? '';
+      if (contentType && !contentType.includes('json')) continue;
+      const data = (await res.json()) as {
+        elements?: Array<{
+          type: string;
+          id: number;
+          lat?: number;
+          lon?: number;
+          tags?: Record<string, string>;
+        }>;
+      };
+      if (Array.isArray(data.elements)) {
+        elements = data.elements;
+        break;
+      }
+    } catch {
+      // Try next Overpass mirror (ignore abort errors via loop guard)
+    }
+  }
+
+  if (!elements) return [];
+
+  const features: OsmTransitFeature[] = [];
+  for (const el of elements) {
+    if (typeof el.lat !== 'number' || typeof el.lon !== 'number') continue;
+    const tags = el.tags ?? {};
+    const nameBn = tags['name:bn'];
+    const nameEn = tags['name:en'];
+    const rawName = (tags.name || nameBn || nameEn || tags.ref || '').trim();
+    const kind: OsmTransitFeature['kind'] =
+      tags.railway === 'subway_entrance'
+        ? 'metro_exit'
+        : tags.railway === 'station'
           ? 'metro_station'
           : tags.amenity === 'ferry_terminal'
             ? 'ferry_terminal'
             : tags.amenity === 'bus_station'
               ? 'bus_station'
               : 'bus_stop';
-      features.push({
-        id: `${el.type}-${el.id}`,
-        osmType: el.type,
-        osmId: el.id,
-        lat: el.lat,
-        lng: el.lon,
-        name: rawName || (kind === 'metro_station' ? 'Station' : kind === 'ferry_terminal' ? 'Ghat' : 'Bus Stop'),
-        nameBn,
-        nameEn,
-        kind,
-        osmUrl: buildOsmUrl(el.type, el.id, el.lat, el.lon),
-      });
-    }
-    overpassCache.set(key, { ts: Date.now(), features });
-    return features;
-  } catch {
-    return [];
+
+    // Deduplicate stacked OSM nodes of the exact same kind within ~18m (e.g. bus_stop + platform)
+    const isDuplicate = features.some(
+      (existing) =>
+        existing.kind === kind &&
+        haversineKm(existing.lat, existing.lng, el.lat!, el.lon!) < 0.018
+    );
+    if (isDuplicate) continue;
+
+    features.push({
+      id: `${el.type}-${el.id}`,
+      osmType: el.type,
+      osmId: el.id,
+      lat: el.lat,
+      lng: el.lon,
+      name:
+        rawName ||
+        (kind === 'metro_station'
+          ? 'Station'
+          : kind === 'metro_exit'
+            ? 'Metro Gate'
+            : kind === 'ferry_terminal'
+              ? 'Ghat'
+              : 'Bus Stop'),
+      nameBn,
+      nameEn,
+      kind,
+      osmUrl: buildOsmUrl(el.type, el.id, el.lat, el.lon),
+    });
   }
+  overpassCache.set(key, { ts: Date.now(), features });
+  return features;
 }
 
 /**

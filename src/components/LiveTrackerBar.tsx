@@ -12,6 +12,7 @@ interface LiveTrackerBarProps {
   isPaused: boolean;
   gpsPointsCount: number;
   gpsAccuracyM?: number | null;
+  boardingSpotLabel?: string | null;
   currentSpotLabel?: string | null;
   currencySymbol: string;
   lang: Language;
@@ -42,6 +43,7 @@ export function LiveTrackerBar({
   isPaused,
   gpsPointsCount,
   gpsAccuracyM = null,
+  boardingSpotLabel = null,
   currentSpotLabel = null,
   currencySymbol,
   lang,
@@ -87,6 +89,16 @@ export function LiveTrackerBar({
           {formatDurationClock(elapsedSec, lang)}
         </div>
       </div>
+
+      {/* Boarding location confirmation */}
+      {boardingSpotLabel && (
+        <div className="mb-1.5 flex items-center gap-1 rounded-lg bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-medium text-[#065F46]">
+          <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="truncate">
+            {lang === 'bn' ? `উঠেছেন: ${boardingSpotLabel}` : `Boarded: ${boardingSpotLabel}`}
+          </span>
+        </div>
+      )}
 
       {/* Live resolved current spot name */}
       {currentSpotLabel && (

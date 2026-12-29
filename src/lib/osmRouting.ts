@@ -1020,6 +1020,78 @@ function appendUniquePath(
  * the unconstrained driving route and median-agnostic bike route, picking the cleanest line
  * with the fewest U-turns.
  */
+async function fetchValhallaPedestrianLeg(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number },
+  timeoutMs = 4500
+): Promise<{
+  path: Array<{ lat: number; lng: number }>;
+  waypoints: Array<{ lat: number; lng: number }>;
+  roadNames: string[];
+  hadMedianFix: boolean;
+} | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('https://valhalla1.openstreetmap.de/route', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        locations: [
+          { lat: Number(a.lat.toFixed(6)), lon: Number(a.lng.toFixed(6)), type: 'break' },
+          { lat: Number(b.lat.toFixed(6)), lon: Number(b.lng.toFixed(6)), type: 'break' },
+        ],
+        costing: 'pedestrian',
+        costing_options: {
+          pedestrian: {
+            shortest: true,
+            walking_speed: 4.5,
+            use_ferry: 0.0,
+            walkway_factor: 0.85,
+            ignore_oneways: true,
+          },
+        },
+        directions_options: { units: 'kilometers' },
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as ValhallaResponse;
+    const legs = json.trip?.legs;
+    if (!legs || legs.length === 0) return null;
+    const path: Array<{ lat: number; lng: number }> = [];
+    const roadNames: string[] = [];
+    const seen = new Set<string>();
+    for (const leg of legs) {
+      if (leg.shape) {
+        appendUniquePath(path, decodePolyline6(leg.shape));
+      }
+      for (const m of leg.maneuvers ?? []) {
+        for (const sn of m.street_names ?? []) {
+          const clean = sn.trim();
+          if (!clean) continue;
+          const lk = clean.toLowerCase();
+          if (!seen.has(lk)) {
+            seen.add(lk);
+            roadNames.push(clean);
+          }
+        }
+      }
+    }
+    if (path.length < 2) return null;
+    return {
+      path,
+      waypoints: [path[0], path[path.length - 1]],
+      roadNames,
+      hadMedianFix: false,
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function snapSingleDirectionalLeg(
   a: { lat: number; lng: number },
   b: { lat: number; lng: number },
@@ -1031,7 +1103,14 @@ async function snapSingleDirectionalLeg(
   roadNames: string[];
   hadMedianFix: boolean;
 } | null> {
-  if (profile === 'local' || profile === 'walk') {
+  if (profile === 'walk') {
+    const valWalk = await fetchValhallaPedestrianLeg(a, b);
+    if (valWalk) return valWalk;
+    const res = await fetchOsrmPolylineRace(endpoints, [a, b], true);
+    if (!res) return null;
+    return { path: res.path, waypoints: res.waypoints, roadNames: res.roadNames, hadMedianFix: false };
+  }
+  if (profile === 'local') {
     const res = await fetchOsrmPolylineRace(endpoints, [a, b], true);
     if (!res) return null;
     return { path: res.path, waypoints: res.waypoints, roadNames: res.roadNames, hadMedianFix: false };

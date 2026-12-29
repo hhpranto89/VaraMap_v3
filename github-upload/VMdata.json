@@ -242,8 +242,8 @@
             "uttara north",
             "diabari"
           ],
-          "lat": 23.8691,
-          "lng": 90.3672,
+          "lat": 23.869107,
+          "lng": 90.36753,
           "kmFromStart": 0,
           "fareFromStart": 0
         },
@@ -255,8 +255,8 @@
             "uttara center",
             "uttara centre"
           ],
-          "lat": 23.8597,
-          "lng": 90.3653,
+          "lat": 23.859721,
+          "lng": 90.365183,
           "kmFromStart": 1.1,
           "fareFromStart": 20
         },
@@ -267,8 +267,8 @@
           "aliases": [
             "uttara south"
           ],
-          "lat": 23.8459,
-          "lng": 90.3632,
+          "lat": 23.845904,
+          "lng": 90.363153,
           "kmFromStart": 2.6,
           "fareFromStart": 20
         },
@@ -280,8 +280,8 @@
             "pallabi",
             "mirpur 12"
           ],
-          "lat": 23.8261,
-          "lng": 90.3645,
+          "lat": 23.826157,
+          "lng": 90.364186,
           "kmFromStart": 4.9,
           "fareFromStart": 30
         },
@@ -292,8 +292,8 @@
           "aliases": [
             "mirpur 11"
           ],
-          "lat": 23.8191,
-          "lng": 90.3655,
+          "lat": 23.819096,
+          "lng": 90.365281,
           "kmFromStart": 5.7,
           "fareFromStart": 30
         },
@@ -304,8 +304,8 @@
           "aliases": [
             "mirpur 10"
           ],
-          "lat": 23.8071,
-          "lng": 90.3685,
+          "lat": 23.808365,
+          "lng": 90.368261,
           "kmFromStart": 7.1,
           "fareFromStart": 40
         },
@@ -316,8 +316,8 @@
           "aliases": [
             "kazipara"
           ],
-          "lat": 23.7975,
-          "lng": 90.3712,
+          "lat": 23.799241,
+          "lng": 90.371988,
           "kmFromStart": 8.2,
           "fareFromStart": 40
         },
@@ -328,8 +328,8 @@
           "aliases": [
             "shewrapara"
           ],
-          "lat": 23.7912,
-          "lng": 90.3746,
+          "lat": 23.790963,
+          "lng": 90.375509,
           "kmFromStart": 9,
           "fareFromStart": 50
         },
@@ -340,8 +340,8 @@
           "aliases": [
             "agargaon"
           ],
-          "lat": 23.7784,
-          "lng": 90.3802,
+          "lat": 23.778427,
+          "lng": 90.38005,
           "kmFromStart": 10.6,
           "fareFromStart": 60
         },
@@ -352,8 +352,8 @@
           "aliases": [
             "bijoy sarani"
           ],
-          "lat": 23.7654,
-          "lng": 90.3886,
+          "lat": 23.766394,
+          "lng": 90.383097,
           "kmFromStart": 12.2,
           "fareFromStart": 60
         },
@@ -364,8 +364,8 @@
           "aliases": [
             "farmgate"
           ],
-          "lat": 23.7575,
-          "lng": 90.3895,
+          "lat": 23.759039,
+          "lng": 90.387111,
           "kmFromStart": 13.1,
           "fareFromStart": 70
         },
@@ -377,8 +377,8 @@
             "karwan bazar",
             "kawran bazar"
           ],
-          "lat": 23.7511,
-          "lng": 90.3932,
+          "lat": 23.751266,
+          "lng": 90.392776,
           "kmFromStart": 14,
           "fareFromStart": 70
         },
@@ -390,8 +390,8 @@
             "shahbagh",
             "shahbag"
           ],
-          "lat": 23.7381,
-          "lng": 90.3958,
+          "lat": 23.739465,
+          "lng": 90.395985,
           "kmFromStart": 15.5,
           "fareFromStart": 80
         },
@@ -404,8 +404,8 @@
             "tsc",
             "du"
           ],
-          "lat": 23.7316,
-          "lng": 90.3958,
+          "lat": 23.731683,
+          "lng": 90.396823,
           "kmFromStart": 16.3,
           "fareFromStart": 90
         },
@@ -417,8 +417,8 @@
             "secretariat",
             "press club"
           ],
-          "lat": 23.7294,
-          "lng": 90.409,
+          "lat": 23.730013,
+          "lng": 90.407484,
           "kmFromStart": 17.8,
           "fareFromStart": 90
         },
@@ -430,8 +430,8 @@
             "motijheel",
             "shapla chattar"
           ],
-          "lat": 23.7276,
-          "lng": 90.4184,
+          "lat": 23.728059,
+          "lng": 90.419055,
           "kmFromStart": 19,
           "fareFromStart": 100
         }

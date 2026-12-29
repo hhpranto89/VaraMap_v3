@@ -137,6 +137,7 @@ export default function App() {
   const [previewRoadNames, setPreviewRoadNames] = useState<string[]>([]);
   const [pinMode, setPinMode] = useState<PinMode>('none');
   const [geoLoading, setGeoLoading] = useState(false);
+  const [originGpsLoading, setOriginGpsLoading] = useState(false);
   const [tripNotice, setTripNotice] = useState<string | null>(null);
 
   // Bottom sheet state — starts collapsed at 'peek' so the map & road route always show first!
@@ -182,15 +183,25 @@ export default function App() {
   const [isPaused, setIsPaused] = useState(false);
   const [trackingVehicleId, setTrackingVehicleId] = useState<string>('bus_non_ac');
   const [trackedPath, setTrackedPath] = useState<TrackedPoint[]>([]);
+  const [boardingSpotLabel, setBoardingSpotLabel] = useState<string | null>(null);
   const [currentSpotLabel, setCurrentSpotLabel] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [startedAt, setStartedAt] = useState<number>(0);
   const [followUser, setFollowUser] = useState(true);
+  const [liveLocateActive, setLiveLocateActive] = useState(false);
+  const [gpsRestartNonce, setGpsRestartNonce] = useState(0);
+  const [liveSpotLabel, setLiveSpotLabel] = useState<string | null>(null);
+  const [liveTrail, setLiveTrail] = useState<Array<{ lat: number; lng: number }>>([]);
+  const [gpsLost, setGpsLost] = useState(false);
   const [recenterNonce, setRecenterNonce] = useState(0);
   const [tripSummary, setTripSummary] = useState<CompletedTripSummary | null>(null);
 
   const watchIdRef = useRef<number | null>(null);
+  const liveWatchIdRef = useRef<number | null>(null);
+  const liveLastGoodRef = useRef<{ lat: number; lng: number; timestamp: number; accuracy?: number } | null>(null);
+  const liveLastGeocodedRef = useRef<{ lat: number; lng: number } | null>(null);
   const lastGeocodedPosRef = useRef<{ lat: number; lng: number } | null>(null);
+  const boardingGeocodedRef = useRef<boolean>(false);
   const lastAutoAppliedTripRef = useRef<string | null>(null);
 
   const copy = UI_COPY[lang];
@@ -257,10 +268,23 @@ export default function App() {
     void runTariffSync(false);
   }, [runTariffSync]);
 
-  // Auto-locate GPS helper with automatic low-accuracy fallback for indoor/desktop reliability
+  // Auto-locate GPS helper with fresh hardware fix on manual tap (maximumAge: 0)
+  // and automatic low-accuracy fallback for indoor/desktop reliability
   const locateUser = useCallback(
-    (options?: { setAsOrigin?: boolean; recenter?: boolean; silent?: boolean }) => {
-      const { setAsOrigin = true, recenter = true, silent = false } = options ?? {};
+    (options?: {
+      setAsOrigin?: boolean;
+      recenter?: boolean;
+      silent?: boolean;
+      startLiveWatch?: boolean;
+      forceFresh?: boolean;
+    }) => {
+      const {
+        setAsOrigin = true,
+        recenter = true,
+        silent = false,
+        startLiveWatch = false,
+        forceFresh = false,
+      } = options ?? {};
       if (!navigator.geolocation) {
         if (!silent) {
           setTripNotice(
@@ -277,7 +301,17 @@ export default function App() {
         setGeoLoading(true);
       }
 
-      // Immediately recenter to cached dot while refreshing GPS in background
+      if (startLiveWatch) {
+        setLiveLocateActive(true);
+        setGpsLost(false);
+        // Reset drift filter & restart watchPosition so re-tapping always re-verifies real GPS
+        if (forceFresh) {
+          liveLastGoodRef.current = null;
+          setGpsRestartNonce((n) => n + 1);
+        }
+      }
+
+      // Immediately recenter to cached dot while fetching fresh GPS fix
       if (recenter && userLocation) {
         setFollowUser(true);
         setRecenterNonce((n) => n + 1);
@@ -285,12 +319,22 @@ export default function App() {
 
       const handleSuccess = (pos: GeolocationPosition) => {
         setGeoLoading(false);
+        setGpsLost(false);
         const { latitude, longitude, accuracy } = pos.coords;
         if (!isInsideDhakaBounds(latitude, longitude)) {
           if (!silent) setTripNotice(copy.outsideDhaka);
           return;
         }
         setUserLocation({ lat: latitude, lng: longitude, accuracy });
+        liveLastGoodRef.current = { lat: latitude, lng: longitude, timestamp: Date.now(), accuracy };
+        if (startLiveWatch) {
+          setLiveTrail((prev) => {
+            if (prev.length === 0) return [{ lat: latitude, lng: longitude }];
+            const last = prev[prev.length - 1];
+            const stepM = haversineKm(last.lat, last.lng, latitude, longitude) * 1000;
+            return stepM >= 8 ? [...prev, { lat: latitude, lng: longitude }] : prev;
+          });
+        }
         if (setAsOrigin) {
           setOrigin({
             lat: latitude,
@@ -305,11 +349,13 @@ export default function App() {
         }
 
         // Resolve the real road/area name via OpenStreetMap so users who don't know where they are see their spot name
-        if (!silent || setAsOrigin) {
+        if (!silent || setAsOrigin || startLiveWatch) {
+          liveLastGeocodedRef.current = { lat: latitude, lng: longitude };
           void reverseGeocodeOsm(latitude, longitude, lang).then((res) => {
             if (!res?.name) return;
             const pretty =
               res.area && res.area !== res.name ? `${res.name}, ${res.area}` : res.name;
+            setLiveSpotLabel(pretty);
             if (setAsOrigin) {
               setOrigin((prev) =>
                 prev &&
@@ -333,18 +379,22 @@ export default function App() {
         setGeoLoading(false);
         if (silent) return;
         if (err.code === 1) {
+          setLiveLocateActive(false);
+          setGpsLost(false);
           setTripNotice(
             lang === 'bn'
               ? 'লোকেশন পারমিশন বন্ধ আছে। ব্রাউজার/ফোন সেটিংস থেকে চালু করুন বা ম্যাপে পিন দিন।'
               : 'Location permission blocked. Enable it in browser/device settings or tap the map.'
           );
         } else if (err.code === 3) {
+          if (startLiveWatch) setGpsLost(true);
           setTripNotice(
             lang === 'bn'
               ? 'লোকেশন সিগন্যাল পেতে সময় বেশি লাগছে। আবার চেষ্টা করুন বা ম্যাপে পিন দিন।'
               : 'Location request timed out. Please retry or tap the map.'
           );
         } else {
+          if (startLiveWatch) setGpsLost(true);
           setTripNotice(
             lang === 'bn'
               ? 'এই মুহূর্তে জিপিএস অবস্থান পাওয়া যাচ্ছে না। সার্চ করুন বা ম্যাপে পিন দিন।'
@@ -365,14 +415,112 @@ export default function App() {
           navigator.geolocation.getCurrentPosition(
             handleSuccess,
             handleFinalError,
-            { enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 }
+            { enableHighAccuracy: false, timeout: 12000, maximumAge: forceFresh ? 0 : 120000 }
           );
         },
-        { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
+        { enableHighAccuracy: true, timeout: 7000, maximumAge: forceFresh ? 0 : 60000 }
       );
     },
     [copy.geoDenied, copy.outsideDhaka, copy.yourLocation, lang, userLocation]
   );
+
+  // Continuous Google Maps-style real-time GPS watch (when user taps My Location once, no need to keep tapping!)
+  useEffect(() => {
+    if (!liveLocateActive || isTracking) {
+      if (liveWatchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(liveWatchIdRef.current);
+        liveWatchIdRef.current = null;
+      }
+      return;
+    }
+    if (!navigator.geolocation) return;
+
+    const id = navigator.geolocation.watchPosition(
+      (pos) => {
+        const { latitude, longitude, accuracy } = pos.coords;
+        if (!isInsideDhakaBounds(latitude, longitude)) return;
+        const nowMs = Date.now();
+        const prev = liveLastGoodRef.current;
+
+        if (prev) {
+          // Reject degraded/noisy readings once we already have a solid lock
+          if (
+            typeof accuracy === 'number' &&
+            typeof prev.accuracy === 'number' &&
+            prev.accuracy <= 60 &&
+            accuracy > 150
+          ) {
+            return;
+          }
+          const stepM = haversineKm(prev.lat, prev.lng, latitude, longitude) * 1000;
+          const dtSec = Math.max(0.5, (nowMs - prev.timestamp) / 1000);
+          const impliedKmh = (stepM / 1000) / (dtSec / 3600);
+          // Reject impossible GPS teleport spikes (>140 km/h)
+          if (impliedKmh > 140 && stepM > 120) return;
+          // Ignore tiny stationary GPS jitter (<4m) unless accuracy noticeably improved
+          const accImproved =
+            typeof accuracy === 'number' &&
+            typeof prev.accuracy === 'number' &&
+            accuracy + 10 < prev.accuracy;
+          if (stepM < 4 && !accImproved) return;
+        }
+
+        setGpsLost(false);
+        setGeoLoading(false);
+        liveLastGoodRef.current = { lat: latitude, lng: longitude, timestamp: nowMs, accuracy };
+        setUserLocation({ lat: latitude, lng: longitude, accuracy });
+        setLiveTrail((prevTrail) => {
+          if (prevTrail.length === 0) return [{ lat: latitude, lng: longitude }];
+          const lastPt = prevTrail[prevTrail.length - 1];
+          const movedM = haversineKm(lastPt.lat, lastPt.lng, latitude, longitude) * 1000;
+          return movedM >= 8 ? [...prevTrail, { lat: latitude, lng: longitude }] : prevTrail;
+        });
+
+        const lastGeo = liveLastGeocodedRef.current;
+        if (!lastGeo || haversineKm(lastGeo.lat, lastGeo.lng, latitude, longitude) * 1000 >= 120) {
+          liveLastGeocodedRef.current = { lat: latitude, lng: longitude };
+          void reverseGeocodeOsm(latitude, longitude, lang).then((res) => {
+            if (!res?.name) return;
+            const pretty =
+              res.area && res.area !== res.name ? `${res.name}, ${res.area}` : res.name;
+            setLiveSpotLabel(pretty);
+          });
+        }
+      },
+      (err) => {
+        if (err.code === 1) {
+          setLiveLocateActive(false);
+          setGpsLost(false);
+          setTripNotice(
+            lang === 'bn'
+              ? 'লোকেশন পারমিশন বন্ধ আছে। ব্রাউজার/ফোন সেটিংস থেকে চালু করুন।'
+              : copy.geoDenied
+          );
+        } else {
+          setGpsLost(true);
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 12000 }
+    );
+    liveWatchIdRef.current = id;
+
+    return () => {
+      if (navigator.geolocation) navigator.geolocation.clearWatch(id);
+      liveWatchIdRef.current = null;
+    };
+  }, [liveLocateActive, isTracking, gpsRestartNonce, lang, copy.geoDenied]);
+
+  // Auto-reconnect live GPS stream when user returns to the app/tab
+  useEffect(() => {
+    if (!liveLocateActive || isTracking) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        setGpsRestartNonce((n) => n + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [liveLocateActive, isTracking]);
 
   // Silently show the user's live blue dot on load if geolocation permission was already granted
   useEffect(() => {
@@ -832,6 +980,156 @@ export default function App() {
     return buildGoogleMapsDirectionsUrl(origin, destination, travelMode);
   }, [origin, destination, activeConnectedJourney, selectedFare]);
 
+  // Compute exact real-time position relative to the active mixed/regular route
+  const liveRouteProgress = useMemo(() => {
+    if (!liveLocateActive || !userLocation || !destination || isTracking) return null;
+    const remainKm = haversineKm(
+      userLocation.lat,
+      userLocation.lng,
+      destination.lat,
+      destination.lng
+    );
+
+    let traveledKm = 0;
+    for (let i = 1; i < liveTrail.length; i++) {
+      traveledKm += haversineKm(
+        liveTrail[i - 1].lat,
+        liveTrail[i - 1].lng,
+        liveTrail[i].lat,
+        liveTrail[i].lng
+      );
+    }
+
+    let activeLegLabel: string | null = null;
+    if (activeConnectedJourney && activeConnectedJourney.legs.length > 0) {
+      let bestDistKm = Infinity;
+      let bestLeg = activeConnectedJourney.legs[0];
+      for (const leg of activeConnectedJourney.legs) {
+        const pts =
+          leg.path && leg.path.length > 0 ? leg.path : [leg.fromLatLng, leg.toLatLng];
+        for (const p of pts) {
+          const d = haversineKm(userLocation.lat, userLocation.lng, p.lat, p.lng);
+          if (d < bestDistKm) {
+            bestDistKm = d;
+            bestLeg = leg;
+          }
+        }
+      }
+      if (bestDistKm <= 0.8) {
+        activeLegLabel = (lang === 'bn' ? bestLeg.labelBn : bestLeg.label)
+          .split(' / ')[0]
+          .trim();
+      }
+    }
+
+    return {
+      remainKm,
+      traveledKm,
+      nearDest: remainKm < 0.12,
+      activeLegLabel,
+      accuracyM:
+        typeof userLocation.accuracy === 'number'
+          ? Math.round(userLocation.accuracy)
+          : null,
+    };
+  }, [liveLocateActive, userLocation, destination, isTracking, activeConnectedJourney, lang, liveTrail]);
+
+  // Dedicated GPS button beside the Origin input: fetches fresh real GPS and sets it directly as trip origin
+  const handleSetOriginFromGps = useCallback(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setPinMode('none');
+    setDroppedPin(null);
+    setTripNotice(null);
+
+    if (!navigator.geolocation) {
+      setTripNotice(
+        lang === 'bn'
+          ? 'এই ব্রাউজারে লোকেশন সুবিধা চালু নেই। সার্চ করুন বা ম্যাপে পিন দিন।'
+          : copy.geoDenied
+      );
+      return;
+    }
+
+    setOriginGpsLoading(true);
+
+    const applyOriginPos = (pos: GeolocationPosition) => {
+      setOriginGpsLoading(false);
+      const { latitude, longitude, accuracy } = pos.coords;
+      if (!isInsideDhakaBounds(latitude, longitude)) {
+        setTripNotice(copy.outsideDhaka);
+        return;
+      }
+      setUserLocation({ lat: latitude, lng: longitude, accuracy });
+      liveLastGoodRef.current = { lat: latitude, lng: longitude, timestamp: Date.now(), accuracy };
+      setOrigin({
+        lat: latitude,
+        lng: longitude,
+        label: copy.yourLocation,
+        source: 'gps',
+      });
+      setLiveTrail([{ lat: latitude, lng: longitude }]);
+      setTripNotice(
+        lang === 'bn'
+          ? 'বর্তমান অবস্থান শুরুর স্থান হিসেবে যোগ করা হয়েছে'
+          : 'Current GPS location set as starting point'
+      );
+
+      void reverseGeocodeOsm(latitude, longitude, lang).then((res) => {
+        if (!res?.name) return;
+        const pretty =
+          res.area && res.area !== res.name ? `${res.name}, ${res.area}` : res.name;
+        setLiveSpotLabel(pretty);
+        setOrigin((prev) =>
+          prev &&
+          prev.source === 'gps' &&
+          Math.abs(prev.lat - latitude) < 0.0005 &&
+          Math.abs(prev.lng - longitude) < 0.0005
+            ? { ...prev, label: pretty, address: res.displayName }
+            : prev
+        );
+      });
+    };
+
+    const handleOriginErr = (err: GeolocationPositionError) => {
+      setOriginGpsLoading(false);
+      if (err.code === 1) {
+        setTripNotice(
+          lang === 'bn'
+            ? 'লোকেশন পারমিশন বন্ধ আছে। ব্রাউজার/ফোন সেটিংস থেকে চালু করুন বা ম্যাপে পিন দিন।'
+            : 'Location permission blocked. Enable it in browser/device settings or tap the map.'
+        );
+      } else if (err.code === 3) {
+        setTripNotice(
+          lang === 'bn'
+            ? 'লোকেশন সিগন্যাল পেতে সময় বেশি লাগছে। আবার চেষ্টা করুন বা ম্যাপে পিন দিন।'
+            : 'Location request timed out. Please retry or tap the map.'
+        );
+      } else {
+        setTripNotice(
+          lang === 'bn'
+            ? 'এই মুহূর্তে জিপিএস অবস্থান পাওয়া যাচ্ছে না। সার্চ করুন বা ম্যাপে পিন দিন।'
+            : 'GPS position unavailable right now. Please search or tap the map.'
+        );
+      }
+    };
+
+    navigator.geolocation.getCurrentPosition(
+      applyOriginPos,
+      (err) => {
+        if (err.code === 1) {
+          handleOriginErr(err);
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          applyOriginPos,
+          handleOriginErr,
+          { enableHighAccuracy: false, timeout: 12000, maximumAge: 0 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 7000, maximumAge: 0 }
+    );
+  }, [lang, copy.geoDenied, copy.outsideDhaka, copy.yourLocation]);
+
   // Elapsed clock timer while tracking
   useEffect(() => {
     if (!isTracking || isPaused) return;
@@ -886,16 +1184,28 @@ export default function App() {
           ];
         });
 
-        // Gently update the passenger's current spot name whenever they move >=150m
-        const lastGeo = lastGeocodedPosRef.current;
-        if (!lastGeo || haversineKm(lastGeo.lat, lastGeo.lng, latitude, longitude) * 1000 >= 150) {
+        // Capture exact boarding spot once and gently update current spot whenever moving >=150m
+        if (!boardingGeocodedRef.current) {
+          boardingGeocodedRef.current = true;
           lastGeocodedPosRef.current = { lat: latitude, lng: longitude };
           void reverseGeocodeOsm(latitude, longitude, lang).then((res) => {
             if (!res?.name) return;
             const pretty =
               res.area && res.area !== res.name ? `${res.name}, ${res.area}` : res.name;
+            setBoardingSpotLabel((prev) => prev ?? pretty);
             setCurrentSpotLabel(pretty);
           });
+        } else {
+          const lastGeo = lastGeocodedPosRef.current;
+          if (!lastGeo || haversineKm(lastGeo.lat, lastGeo.lng, latitude, longitude) * 1000 >= 150) {
+            lastGeocodedPosRef.current = { lat: latitude, lng: longitude };
+            void reverseGeocodeOsm(latitude, longitude, lang).then((res) => {
+              if (!res?.name) return;
+              const pretty =
+                res.area && res.area !== res.name ? `${res.name}, ${res.area}` : res.name;
+              setCurrentSpotLabel(pretty);
+            });
+          }
         }
       },
       (err) => {
@@ -935,8 +1245,10 @@ export default function App() {
     setElapsedSec(0);
     setStartedAt(Date.now());
     setFollowUser(true);
+    setBoardingSpotLabel(null);
     setCurrentSpotLabel(null);
     lastGeocodedPosRef.current = null;
+    boardingGeocodedRef.current = false;
 
     if (userLocation) {
       setTrackedPath([
@@ -948,6 +1260,15 @@ export default function App() {
         },
       ]);
       setRecenterNonce((n) => n + 1);
+      boardingGeocodedRef.current = true;
+      lastGeocodedPosRef.current = { lat: userLocation.lat, lng: userLocation.lng };
+      void reverseGeocodeOsm(userLocation.lat, userLocation.lng, lang).then((res) => {
+        if (!res?.name) return;
+        const pretty =
+          res.area && res.area !== res.name ? `${res.name}, ${res.area}` : res.name;
+        setBoardingSpotLabel(pretty);
+        setCurrentSpotLabel(pretty);
+      });
     } else {
       setTrackedPath([]);
     }
@@ -1056,11 +1377,15 @@ export default function App() {
 
     setIsTracking(false);
     setIsPaused(false);
+    setBoardingSpotLabel(null);
+    boardingGeocodedRef.current = false;
   };
 
   const handleResetNewTrip = () => {
     setTripSummary(null);
     setTrackedPath([]);
+    setBoardingSpotLabel(null);
+    boardingGeocodedRef.current = false;
     handleExitDirections();
   };
 
@@ -1397,12 +1722,16 @@ export default function App() {
               isSheetPeek={sheetSnap === 'peek'}
               routesByGroup={routesByGroup}
               trackedPath={trackedPath}
+              liveTrail={liveTrail}
+              boardingSpotLabel={boardingSpotLabel}
               isTracking={isTracking}
+              liveLocateActive={liveLocateActive}
               followUser={followUser}
               recenterNonce={recenterNonce}
               lang={lang}
               isLoadingRoutes={isLoadingRoutes}
               onPinDrop={handlePinDrop}
+              onCancelPinMode={() => setPinMode('none')}
               onMapTapDrop={handleMapTapDrop}
               onOutOfBounds={handleOutOfBounds}
               onRoutesLoaded={handleRoutesLoaded}
@@ -1485,16 +1814,25 @@ export default function App() {
                       />
                       <button
                         type="button"
-                        onClick={() => setPinMode((m) => (m === 'origin' ? 'none' : 'origin'))}
-                        aria-label={copy.pinOrigin}
-                        title={copy.pinOrigin}
-                        className={`flex h-9 w-8 shrink-0 items-center justify-center rounded-lg border ${
-                          pinMode === 'origin'
-                            ? 'border-[#0D6B53] bg-[#0D6B53] text-white'
-                            : 'border-[#DADCE0] bg-white text-[#5F6368] hover:bg-[#F1F3F4]'
-                        }`}
+                        onClick={handleSetOriginFromGps}
+                        disabled={originGpsLoading}
+                        aria-label={
+                          lang === 'bn'
+                            ? 'বর্তমান GPS অবস্থান শুরু হিসেবে সেট করুন'
+                            : 'Use current GPS location as start'
+                        }
+                        title={
+                          lang === 'bn'
+                            ? 'বর্তমান GPS অবস্থান শুরু হিসেবে সেট করুন'
+                            : 'Use current GPS location as start'
+                        }
+                        className="flex h-9 w-8 shrink-0 items-center justify-center rounded-lg border border-[#DADCE0] bg-white text-[#1A73E8] transition-colors hover:bg-[#EFF6FF] active:scale-95 disabled:opacity-60"
                       >
-                        <MapPin className="h-3.5 w-3.5" />
+                        {originGpsLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <LocateFixed className="h-3.5 w-3.5" />
+                        )}
                       </button>
                     </div>
 
@@ -1630,6 +1968,80 @@ export default function App() {
               </div>
             )}
 
+            {/* Live GPS position pill when tracking along an active/mixed route */}
+            {liveLocateActive && !isTracking && hasTrip && (
+              <div className="fixed left-2.5 right-2.5 top-[120px] z-30 flex flex-wrap items-center justify-center gap-1.5 lg:left-[404px] lg:right-4 lg:top-3">
+                <div
+                  className={`flex max-w-full items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-semibold shadow-md backdrop-blur-sm ${
+                    gpsLost
+                      ? 'border-amber-300 bg-amber-50/95 text-amber-900'
+                      : 'border-[#BFDBFE] bg-white/95 text-[#111827]'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      gpsLost ? 'bg-amber-500 animate-pulse' : 'bg-[#1A73E8] animate-pulse'
+                    }`}
+                  />
+                  <span className="truncate">
+                    {gpsLost
+                      ? lang === 'bn'
+                        ? 'সিগন্যাল দুর্বল — লোকেশন বাটনে চাপুন'
+                        : 'Weak GPS — tap locate to re-lock'
+                      : !liveRouteProgress
+                        ? lang === 'bn'
+                          ? 'জিপিএস অবস্থান খোঁজা হচ্ছে...'
+                          : 'Acquiring live GPS...'
+                        : liveRouteProgress.nearDest
+                          ? lang === 'bn'
+                            ? 'আপনি গন্তব্যের একদম কাছে!'
+                            : 'Very close to destination!'
+                          : [
+                              liveSpotLabel
+                                ? liveSpotLabel
+                                : lang === 'bn'
+                                  ? 'লাইভ ট্র্যাকিং চালু'
+                                  : 'Live GPS on',
+                              liveRouteProgress.activeLegLabel,
+                              liveRouteProgress.traveledKm >= 0.05
+                                ? liveRouteProgress.traveledKm < 1
+                                  ? lang === 'bn'
+                                    ? `অতিক্রম ${formatNum(Math.round(liveRouteProgress.traveledKm * 1000), lang)} মি.`
+                                    : `${Math.round(liveRouteProgress.traveledKm * 1000)}m passed`
+                                  : lang === 'bn'
+                                    ? `অতিক্রম ${formatNum(liveRouteProgress.traveledKm, lang, 1)} কিমি`
+                                    : `${formatNum(liveRouteProgress.traveledKm, lang, 1)} km passed`
+                                : null,
+                              liveRouteProgress.remainKm < 1
+                                ? lang === 'bn'
+                                  ? `বাকি ${formatNum(Math.round(liveRouteProgress.remainKm * 1000), lang)} মি.`
+                                  : `${Math.round(liveRouteProgress.remainKm * 1000)}m left`
+                                : lang === 'bn'
+                                  ? `বাকি ${formatNum(liveRouteProgress.remainKm, lang, 1)} কিমি`
+                                  : `${formatNum(liveRouteProgress.remainKm, lang, 1)} km left`,
+                              liveRouteProgress.accuracyM !== null
+                                ? `±${formatNum(liveRouteProgress.accuracyM, lang)}m`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLiveLocateActive(false);
+                      setLiveTrail([]);
+                      setGpsLost(false);
+                    }}
+                    aria-label={lang === 'bn' ? 'লাইভ লোকেশন বন্ধ করুন' : 'Stop live location'}
+                    className="ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[#5F6368] hover:bg-[#E5E7EB] hover:text-[#111827]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Transient floating toast for GPS/location notices */}
             {tripNotice && (
               <button
@@ -1659,19 +2071,35 @@ export default function App() {
                 </a>
               )}
 
-              {/* Auto-Locate / My Location button */}
+              {/* Continuous Google Maps-style Live Location / Re-lock button — ONLY shows/tracks your position, never overwrites trip origin */}
               <button
                 type="button"
                 onClick={() =>
                   locateUser({
-                    setAsOrigin: !hasTrip || !origin,
+                    setAsOrigin: false,
                     recenter: true,
                     silent: false,
+                    startLiveWatch: true,
+                    forceFresh: true,
                   })
                 }
                 aria-label={copy.useMyLocation}
-                title={copy.useMyLocation}
-                className="flex h-11 w-11 items-center justify-center rounded-full border border-[#DADCE0] bg-white text-[#1A73E8] shadow-[0_2px_8px_rgba(0,0,0,0.18)] active:scale-95 hover:bg-[#F8FAFC]"
+                title={
+                  liveLocateActive
+                    ? lang === 'bn'
+                      ? 'লাইভ ট্র্যাকিং চালু (রি-লক করতে চাপুন)'
+                      : 'Live tracking on (tap to re-lock GPS)'
+                    : copy.useMyLocation
+                }
+                className={`relative flex h-11 w-11 items-center justify-center rounded-full border shadow-[0_2px_8px_rgba(0,0,0,0.2)] transition-colors active:scale-95 ${
+                  liveLocateActive && followUser && !gpsLost
+                    ? 'border-[#1A73E8] bg-[#1A73E8] text-white hover:bg-[#1557B0]'
+                    : liveLocateActive && gpsLost
+                      ? 'border-amber-400 bg-amber-50 text-amber-600 hover:bg-amber-100'
+                      : liveLocateActive && !followUser
+                        ? 'border-[#1A73E8] bg-white text-[#1A73E8] ring-2 ring-[#1A73E8]/30 hover:bg-[#F0F7FF]'
+                        : 'border-[#DADCE0] bg-white text-[#1A73E8] hover:bg-[#F8FAFC]'
+                }`}
               >
                 {geoLoading ? (
                   <Loader2 className="h-5 w-5 animate-spin" />
@@ -1995,6 +2423,7 @@ export default function App() {
                     userLocation?.accuracy ??
                     null
                   }
+                  boardingSpotLabel={boardingSpotLabel}
                   currentSpotLabel={currentSpotLabel}
                   currencySymbol={sym}
                   lang={lang}

@@ -14,6 +14,8 @@ import {
   type DhakaDirectoryBus,
   type MatchedDirectoryBus,
 } from './dhakaBusDirectory';
+import { sliceMrt6Track } from './mrt6Track';
+import { getMainModeBaseColor, METRO_COLOR } from './routeColors';
 import type {
   ConnectedJourney,
   ConnectedLeg,
@@ -41,7 +43,7 @@ function makeDefaultFeeder(
   fares: FaresConfig
 ): ConnectedLeg | null {
   const straightKm = haversineKm(from.lat, from.lng, to.lat, to.lng);
-  if (straightKm < 0.16) return null;
+  if (straightKm < 0.12) return null;
   const roadKm = Number((straightKm * 1.22).toFixed(2));
   if (roadKm <= 1.1) {
     return {
@@ -93,6 +95,40 @@ function makeDefaultFeeder(
     durationMin,
     fare,
     color: cfg.color,
+    isFeeder: true,
+    path: [
+      { lat: from.lat, lng: from.lng },
+      { lat: to.lat, lng: to.lng },
+    ],
+  };
+}
+
+/**
+ * Creates a dotted walking transfer leg between two transit stops/stations
+ * whenever they are >= 70 m (0.07 km) apart.
+ * If the bus stop is right under/beside the Metro station (< 70 m), returns null.
+ */
+function makeTransferWalkLeg(
+  from: { lat: number; lng: number; name: string; nameBn: string },
+  to: { lat: number; lng: number; name: string; nameBn: string }
+): ConnectedLeg | null {
+  const straightKm = haversineKm(from.lat, from.lng, to.lat, to.lng);
+  if (straightKm < 0.07) return null;
+  const roadKm = Number(Math.max(0.07, straightKm * 1.18).toFixed(2));
+  return {
+    mode: 'walk',
+    label: 'Walk',
+    labelBn: 'হাঁটা',
+    fromName: from.name,
+    fromNameBn: from.nameBn,
+    toName: to.name,
+    toNameBn: to.nameBn,
+    fromLatLng: { lat: from.lat, lng: from.lng },
+    toLatLng: { lat: to.lat, lng: to.lng },
+    distanceKm: roadKm,
+    durationMin: Math.max(1, Math.round((roadKm / 4.5) * 60)),
+    fare: 0,
+    color: '#475569',
     isFeeder: true,
     path: [
       { lat: from.lat, lng: from.lng },
@@ -204,7 +240,7 @@ function buildDirectoryBusLeg(
     distanceKm: distKm,
     durationMin,
     fare: canonicalFare,
-    color: isAc ? '#1D4ED8' : '#0D6B53',
+    color: isAc ? getMainModeBaseColor('bus_ac') : getMainModeBaseColor('bus_non_ac'),
     path,
     stopsCount: match.stopCount,
     stops: match.stopsBetween,
@@ -336,16 +372,15 @@ function buildMetroPlusBusJourneys(
 
   const makeMetroLeg = (fromIdx: number, toIdx: number): ConnectedLeg => {
     const step = fromIdx < toIdx ? 1 : -1;
-    const metroPath: Array<{ lat: number; lng: number }> = [];
     const metroStops: string[] = [];
     const metroStopsBn: string[] = [];
     for (let i = fromIdx; i !== toIdx + step; i += step) {
-      metroPath.push({ lat: metroLine.stations[i].lat, lng: metroLine.stations[i].lng });
       metroStops.push(metroLine.stations[i].name);
       metroStopsBn.push(metroLine.stations[i].nameBn);
     }
     const fromSt = metroLine.stations[fromIdx];
     const toSt = metroLine.stations[toIdx];
+    const metroPath = sliceMrt6Track(fromSt, toSt);
     const railKm = Number(Math.abs(toSt.kmFromStart - fromSt.kmFromStart).toFixed(1));
     const matrixMetroFare = lookupFareFromMatrix(metroLine.fareMatrix, fromIdx, toIdx);
     const rawFare = matrixMetroFare ?? Math.abs(toSt.fareFromStart - fromSt.fareFromStart);
@@ -367,7 +402,7 @@ function buildMetroPlusBusJourneys(
       distanceKm: railKm,
       durationMin: Math.max(4, Math.round((railKm / 30) * 60 + 2)),
       fare: metroFare,
-      color: '#0F766E',
+      color: METRO_COLOR,
       path: metroPath,
       stopsCount: Math.abs(toIdx - fromIdx),
       stops: metroStops,
@@ -417,13 +452,17 @@ function buildMetroPlusBusJourneys(
         { lat: busLeg.fromLatLng.lat, lng: busLeg.fromLatLng.lng, name: busLeg.fromName, nameBn: busLeg.fromNameBn },
         fares
       );
+      const transferWalk = makeTransferWalkLeg(
+        { lat: busLeg.toLatLng.lat, lng: busLeg.toLatLng.lng, name: busLeg.toName, nameBn: busLeg.toNameBn },
+        { lat: hub.st.lat, lng: hub.st.lng, name: hub.st.name, nameBn: hub.st.nameBn }
+      );
       const lastFeeder = makeDefaultFeeder(
         { lat: dNearSt.station.lat, lng: dNearSt.station.lng, name: dNearSt.station.name, nameBn: dNearSt.station.nameBn },
         { lat: destination.lat, lng: destination.lng, name: destination.label, nameBn: destination.label },
         fares
       );
 
-      const legs = [firstFeeder, busLeg, metroLeg, lastFeeder].filter((l): l is ConnectedLeg => l !== null);
+      const legs = [firstFeeder, busLeg, transferWalk, metroLeg, lastFeeder].filter((l): l is ConnectedLeg => l !== null);
       const totalDist = Number(legs.reduce((s, l) => s + l.distanceKm, 0).toFixed(1));
       if (totalDist > maxAllowedKm) continue;
       const totalFare = Math.round(legs.reduce((s, l) => s + l.fare, 0));
@@ -516,13 +555,17 @@ function buildMetroPlusBusJourneys(
         { lat: oNearSt.station.lat, lng: oNearSt.station.lng, name: oNearSt.station.name, nameBn: oNearSt.station.nameBn },
         fares
       );
+      const transferWalk = makeTransferWalkLeg(
+        { lat: hub.st.lat, lng: hub.st.lng, name: hub.st.name, nameBn: hub.st.nameBn },
+        { lat: busLeg.fromLatLng.lat, lng: busLeg.fromLatLng.lng, name: busLeg.fromName, nameBn: busLeg.fromNameBn }
+      );
       const lastFeeder = makeDefaultFeeder(
         { lat: busLeg.toLatLng.lat, lng: busLeg.toLatLng.lng, name: busLeg.toName, nameBn: busLeg.toNameBn },
         { lat: destination.lat, lng: destination.lng, name: destination.label, nameBn: destination.label },
         fares
       );
 
-      const legs = [firstFeeder, metroLeg, busLeg, lastFeeder].filter((l): l is ConnectedLeg => l !== null);
+      const legs = [firstFeeder, metroLeg, transferWalk, busLeg, lastFeeder].filter((l): l is ConnectedLeg => l !== null);
       const totalDist = Number(legs.reduce((s, l) => s + l.distanceKm, 0).toFixed(1));
       if (totalDist > maxAllowedKm) continue;
       const totalFare = Math.round(legs.reduce((s, l) => s + l.fare, 0));
@@ -768,12 +811,16 @@ export function buildEfficientMixedJourneys(
           { lat: leg1.fromLatLng.lat, lng: leg1.fromLatLng.lng, name: leg1.fromName, nameBn: leg1.fromNameBn },
           fares
         );
+        const transferWalk = makeTransferWalkLeg(
+          { lat: leg1.toLatLng.lat, lng: leg1.toLatLng.lng, name: leg1.toName, nameBn: leg1.toNameBn },
+          { lat: leg2.fromLatLng.lat, lng: leg2.fromLatLng.lng, name: leg2.fromName, nameBn: leg2.fromNameBn }
+        );
         const lastF = makeDefaultFeeder(
           { lat: leg2.toLatLng.lat, lng: leg2.toLatLng.lng, name: leg2.toName, nameBn: leg2.toNameBn },
           { lat: destination.lat, lng: destination.lng, name: destination.label, nameBn: destination.label },
           fares
         );
-        const legs = [firstF, leg1, leg2, lastF].filter((l): l is ConnectedLeg => l !== null);
+        const legs = [firstF, leg1, transferWalk, leg2, lastF].filter((l): l is ConnectedLeg => l !== null);
         const totalDist = Number(legs.reduce((s, l) => s + l.distanceKm, 0).toFixed(1));
         if (totalDist <= Math.max(roadDistanceKm * 1.4 + 1.4, crowKm * 1.65 + 1.4)) {
           xferDirJourneys.push({

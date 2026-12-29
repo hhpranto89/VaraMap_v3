@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Bus, Layers, Loader2 } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   DHAKA_BOUNDS,
   DHAKA_CENTER,
@@ -17,12 +17,8 @@ import {
   type RoadSnapProfile,
 } from '../lib/osmRouting';
 import {
-  fetchNearbyOsmTransitStops,
-  OSM_TILE_LAYERS,
   resolveBusStopsOnOsm,
   type OsmResolvedStop,
-  type OsmTileLayerId,
-  type OsmTransitFeature,
 } from '../lib/osmServices';
 import {
   buildTripKey,
@@ -30,6 +26,13 @@ import {
   setCachedRouteGeometry,
 } from '../lib/routeCache';
 import { getStopCoords, type MatchedDirectoryBus } from '../lib/dhakaBusDirectory';
+import { getVerifiedMrt6StationCoord } from '../lib/mrt6Track';
+import {
+  computeJourneyLegColors,
+  getFeederColor,
+  getMainModeBaseColor,
+  isMainTransitMode,
+} from '../lib/routeColors';
 import type {
   BusRoute,
   ConnectedJourney,
@@ -57,12 +60,16 @@ interface DhakaMapPanelProps {
   isSheetPeek?: boolean;
   routesByGroup: Partial<Record<RoutingGroup, RouteGeometryData>>;
   trackedPath: TrackedPoint[];
+  liveTrail?: Array<{ lat: number; lng: number }>;
+  boardingSpotLabel?: string | null;
   isTracking: boolean;
+  liveLocateActive?: boolean;
   followUser: boolean;
   recenterNonce: number;
   lang: Language;
   isLoadingRoutes: boolean;
   onPinDrop: (lat: number, lng: number, target: 'origin' | 'destination') => void;
+  onCancelPinMode?: () => void;
   onMapTapDrop: (lat: number, lng: number) => void;
   onOutOfBounds: () => void;
   onRoutesLoaded: (tripKey: string, routes: Record<RoutingGroup, RouteGeometryData>) => void;
@@ -82,31 +89,23 @@ const ROUTE_COLORS: Record<RoutingGroup, string> = {
 };
 
 function getFeederStyle(mode: string): { color: string; dashArray: string; weight: number } {
+  const color = getFeederColor(mode);
   switch (mode) {
     case 'walk':
-      return { color: '#475569', dashArray: '1.5, 7', weight: 4.5 };
+      return { color, dashArray: '1.5, 7', weight: 4.5 };
     case 'rickshaw':
-      return { color: '#D97706', dashArray: '2.5, 9', weight: 5.5 };
+      return { color, dashArray: '2.5, 9', weight: 5.5 };
     case 'e_rickshaw':
-      return { color: '#0891B2', dashArray: '2.5, 9', weight: 5.5 };
+      return { color, dashArray: '2.5, 9', weight: 5.5 };
     case 'cng':
-      return { color: '#16A34A', dashArray: '9, 7', weight: 5 };
+      return { color, dashArray: '9, 7', weight: 5 };
     case 'bike':
-      return { color: '#EA580C', dashArray: '8, 6', weight: 5 };
+      return { color, dashArray: '8, 6', weight: 5 };
     case 'taxi_car':
-      return { color: '#2563EB', dashArray: '10, 6', weight: 5 };
+      return { color, dashArray: '10, 6', weight: 5 };
     default:
-      return { color: '#64748B', dashArray: '3, 8', weight: 4.5 };
+      return { color, dashArray: '3, 8', weight: 4.5 };
   }
-}
-
-function getMainTransitColor(mode: string, busLegIdx: number): string {
-  if (mode === 'metro') return '#0F766E';
-  if (mode === 'water_taxi') return '#0369A1';
-  if (mode === 'laguna') return '#CA8A04';
-  if (mode === 'bus_ac') return '#1D4ED8';
-  if (mode === 'minibus') return '#0284C7';
-  return busLegIdx >= 1 ? '#7C3AED' : '#0D6B53';
 }
 
 function getRoadSnapProfile(mode: string): RoadSnapProfile | null {
@@ -203,28 +202,12 @@ function makeLiveUserIcon(): L.DivIcon {
   });
 }
 
-function makeOsmStopIcon(kind: OsmTransitFeature['kind']): L.DivIcon {
-  const bg =
-    kind === 'metro_station'
-      ? '#0F766E'
-      : kind === 'ferry_terminal'
-        ? '#0369A1'
-        : kind === 'bus_station'
-          ? '#B45309'
-          : '#0D6B53';
-  const glyph =
-    kind === 'metro_station'
-      ? 'M'
-      : kind === 'ferry_terminal'
-        ? 'F'
-        : kind === 'bus_station'
-          ? 'T'
-          : 'B';
+function makeBoardingIcon(): L.DivIcon {
   return L.divIcon({
     className: '',
-    html: `<div style="width:18px;height:18px;border-radius:5px;background:${bg};border:1.5px solid #ffffff;box-shadow:0 1px 4px rgba(0,0,0,0.28);display:flex;align-items:center;justify-content:center;color:#ffffff;font-weight:800;font-size:10px;font-family:inherit;">${glyph}</div>`,
-    iconSize: [18, 18],
-    iconAnchor: [9, 9],
+    html: `<div style="width:16px;height:16px;border-radius:9999px;background:#0D6B53;border:3px solid #ffffff;box-shadow:0 2px 8px rgba(13,107,83,0.5);"></div>`,
+    iconSize: [16, 16],
+    iconAnchor: [8, 8],
   });
 }
 
@@ -292,12 +275,16 @@ export function DhakaMapPanel({
   isSheetPeek = true,
   routesByGroup,
   trackedPath,
+  liveTrail = [],
+  boardingSpotLabel = null,
   isTracking,
+  liveLocateActive = false,
   followUser,
   recenterNonce,
   lang,
   isLoadingRoutes,
   onPinDrop,
+  onCancelPinMode,
   onMapTapDrop,
   onOutOfBounds,
   onRoutesLoaded,
@@ -311,11 +298,6 @@ export function DhakaMapPanel({
 }: DhakaMapPanelProps) {
   const copy = UI_COPY[lang];
 
-  const [activeTileId, setActiveTileId] = useState<OsmTileLayerId>('osm_de');
-  const [layersMenuOpen, setLayersMenuOpen] = useState(false);
-  const [showOsmStops, setShowOsmStops] = useState(false);
-  const [osmStopsLoading, setOsmStopsLoading] = useState(false);
-  const [osmStopsHint, setOsmStopsHint] = useState<string | null>(null);
   const [osmStopRevision, setOsmStopRevision] = useState(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -324,7 +306,7 @@ export function DhakaMapPanel({
   const fallbackTileLayerRef = useRef<L.TileLayer | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const markerLayerRef = useRef<L.LayerGroup | null>(null);
-  const osmStopsLayerRef = useRef<L.LayerGroup | null>(null);
+  const droppedPinLayerRef = useRef<L.LayerGroup | null>(null);
   const trackedLayerRef = useRef<L.LayerGroup | null>(null);
   const osmResolvedMapRef = useRef<Map<string, OsmResolvedStop>>(new Map());
 
@@ -385,35 +367,53 @@ export function DhakaMapPanel({
       maxBoundsViscosity: 0.6,
     });
 
-    // Primary OpenStreetMap Germany tiles: 100% free, zero API key, zero watermark,
-    // works with or without Referer (Netlify / WebView safe), and renders Bangla + English cleanly.
-    const tileLayer = L.tileLayer(
-      'https://tile.openstreetmap.de/{z}/{x}/{y}.png',
-      {
-        attribution:
-          '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
-        maxZoom: 19,
-        maxNativeZoom: 19,
-      }
-    );
+    // Single primary OpenStreetMap tile layer: 100% free, zero API key, zero watermark,
+    // works without Referer (Netlify / WebView safe), renders Bangla + English cleanly.
+    // Falls back automatically to OSM Standard and then Esri World Street Map if throttled.
+    const tileLayer = L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', {
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
+      maxZoom: 19,
+      maxNativeZoom: 19,
+    });
     let tileErrors = 0;
-    let fallbackAdded = false;
+    let osmFallbackAdded = false;
+    let esriFallbackAdded = false;
     tileLayer.on('tileerror', () => {
       tileErrors += 1;
-      if (tileErrors >= 3 && !fallbackAdded) {
-        fallbackAdded = true;
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-          {
-            attribution:
-              '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> &copy; Esri',
-            maxZoom: 19,
-            maxNativeZoom: 18,
+      if (tileErrors >= 3 && !osmFallbackAdded && mapRef.current) {
+        osmFallbackAdded = true;
+        const fbOsm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          attribution:
+            '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
+          maxZoom: 19,
+          maxNativeZoom: 19,
+        });
+        let fbErrors = 0;
+        fbOsm.on('tileerror', () => {
+          fbErrors += 1;
+          if (fbErrors >= 3 && !esriFallbackAdded && mapRef.current) {
+            esriFallbackAdded = true;
+            const fbEsri = L.tileLayer(
+              'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+              {
+                attribution:
+                  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> &copy; Esri',
+                maxZoom: 19,
+                maxNativeZoom: 18,
+              }
+            ).addTo(mapRef.current);
+            fbEsri.bringToBack();
+            fallbackTileLayerRef.current = fbEsri;
           }
-        ).addTo(map);
+        });
+        fbOsm.addTo(mapRef.current);
+        fbOsm.bringToBack();
+        fallbackTileLayerRef.current = fbOsm;
       }
     });
     tileLayer.addTo(map);
+    baseTileLayerRef.current = tileLayer;
 
     // Subtle bottom-left attribution so it doesn't collide with mobile FABs or bottom sheet
     map.attributionControl.setPosition('bottomleft');
@@ -421,7 +421,7 @@ export function DhakaMapPanel({
 
     routeLayerRef.current = L.layerGroup().addTo(map);
     markerLayerRef.current = L.layerGroup().addTo(map);
-    osmStopsLayerRef.current = L.layerGroup().addTo(map);
+    droppedPinLayerRef.current = L.layerGroup().addTo(map);
     trackedLayerRef.current = L.layerGroup().addTo(map);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
@@ -474,9 +474,26 @@ export function DhakaMapPanel({
     };
     map.on('popupopen', onPopupOpen);
 
+    // Keep Leaflet tiles synced whenever mobile keyboard opens/closes or viewport resizes
+    let resizeRaf = 0;
+    const ro =
+      typeof ResizeObserver !== 'undefined' && containerRef.current
+        ? new ResizeObserver(() => {
+            if (resizeRaf) cancelAnimationFrame(resizeRaf);
+            resizeRaf = requestAnimationFrame(() => {
+              mapRef.current?.invalidateSize({ animate: false });
+            });
+          })
+        : null;
+    if (ro && containerRef.current) {
+      ro.observe(containerRef.current);
+    }
+
     mapRef.current = map;
 
     return () => {
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      ro?.disconnect();
       map.off('popupopen', onPopupOpen);
       map.remove();
       mapRef.current = null;
@@ -484,153 +501,23 @@ export function DhakaMapPanel({
       fallbackTileLayerRef.current = null;
       routeLayerRef.current = null;
       markerLayerRef.current = null;
-      osmStopsLayerRef.current = null;
+      droppedPinLayerRef.current = null;
       trackedLayerRef.current = null;
     };
   }, []);
 
-  // Dynamically switch free OpenStreetMap tile layer (DE / Standard / HOT / Topo)
+  // Toggle Leaflet crosshair cursor via classList (NEVER mutate containerRef's React className,
+  // or React overwrites Leaflet's injected .leaflet-container/.leaflet-tile classes and blanks the map!)
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    const cfg = OSM_TILE_LAYERS.find((l) => l.id === activeTileId) ?? OSM_TILE_LAYERS[0];
-
-    if (baseTileLayerRef.current) {
-      map.removeLayer(baseTileLayerRef.current);
-      baseTileLayerRef.current = null;
+    const el = containerRef.current;
+    if (el) {
+      el.classList.toggle('leaflet-crosshair', pinMode !== 'none');
     }
-    if (fallbackTileLayerRef.current) {
-      map.removeLayer(fallbackTileLayerRef.current);
-      fallbackTileLayerRef.current = null;
-    }
-
-    const layer = L.tileLayer(cfg.url, {
-      attribution: cfg.attribution,
-      maxZoom: cfg.maxZoom,
-      maxNativeZoom: cfg.maxNativeZoom,
-    });
-
-    let tileErrors = 0;
-    let fallbackAdded = false;
-    layer.on('tileerror', () => {
-      tileErrors += 1;
-      if (tileErrors >= 4 && !fallbackAdded && mapRef.current) {
-        fallbackAdded = true;
-        const fb = L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-          {
-            attribution:
-              '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> &copy; Esri',
-            maxZoom: 19,
-            maxNativeZoom: 18,
-          }
-        ).addTo(mapRef.current);
-        fb.bringToBack();
-        fallbackTileLayerRef.current = fb;
-      }
-    });
-
-    layer.addTo(map);
-    layer.bringToBack();
-    baseTileLayerRef.current = layer;
-  }, [activeTileId]);
-
-  // Live Overpass API OpenStreetMap bus stops / metro stations / ferry terminals overlay
-  useEffect(() => {
-    const map = mapRef.current;
-    const layer = osmStopsLayerRef.current;
-    if (!map || !layer) return;
-
-    if (!showOsmStops) {
-      layer.clearLayers();
-      setOsmStopsLoading(false);
-      setOsmStopsHint(null);
-      return;
-    }
-
-    let timerId: number | null = null;
-    let abortCtrl: AbortController | null = null;
-
-    const loadStops = () => {
-      if (!mapRef.current || !osmStopsLayerRef.current) return;
-      const zoom = mapRef.current.getZoom();
-      if (zoom < 14) {
-        osmStopsLayerRef.current.clearLayers();
-        setOsmStopsLoading(false);
-        setOsmStopsHint(
-          lang === 'bn'
-            ? 'স্টপ দেখতে আরেকটু জুম করুন'
-            : 'Zoom in to see OSM stops'
-        );
-        return;
-      }
-      setOsmStopsHint(null);
-      abortCtrl?.abort();
-      abortCtrl = new AbortController();
-      const b = mapRef.current.getBounds();
-      setOsmStopsLoading(true);
-      void fetchNearbyOsmTransitStops(
-        b.getSouth(),
-        b.getWest(),
-        b.getNorth(),
-        b.getEast(),
-        abortCtrl.signal
-      )
-        .then((features) => {
-          if (!osmStopsLayerRef.current) return;
-          osmStopsLayerRef.current.clearLayers();
-          for (const f of features) {
-            const label = lang === 'bn' ? (f.nameBn || f.name) : (f.nameEn || f.name);
-            const kindLabel =
-              f.kind === 'metro_station'
-                ? (lang === 'bn' ? 'মেট্রো/রেল স্টেশন' : 'Rail/Metro Station')
-                : f.kind === 'ferry_terminal'
-                  ? (lang === 'bn' ? 'ঘাট / ফেরি টার্মিনাল' : 'Ferry Terminal')
-                  : f.kind === 'bus_station'
-                    ? (lang === 'bn' ? 'বাস টার্মিনাল' : 'Bus Station')
-                    : (lang === 'bn' ? 'বাস স্টপ (OSM)' : 'Bus Stop (OSM)');
-            const marker = L.marker([f.lat, f.lng], {
-              icon: makeOsmStopIcon(f.kind),
-              title: label,
-              zIndexOffset: 150,
-            }).addTo(osmStopsLayerRef.current);
-            const safeLabel = escapeHtml(label);
-            marker.bindPopup(
-              `<div style="font-size:12px;line-height:1.35;min-width:175px;">
-                <strong>${safeLabel}</strong>
-                <div style="color:#4B5563;font-size:10.5px;">${escapeHtml(kindLabel)}</div>
-                <div style="display:flex;gap:5px;margin-top:6px;">
-                  <button type="button" data-varamap-osm-target="origin" data-varamap-osm-label="${safeLabel}" data-varamap-osm-lat="${f.lat.toFixed(6)}" data-varamap-osm-lng="${f.lng.toFixed(6)}" style="flex:1;background:#ECFDF5;color:#0D6B53;border:1px solid #B7D3C9;border-radius:6px;padding:3px 6px;font-size:10.5px;font-weight:700;cursor:pointer;">${lang === 'bn' ? 'শুরু' : 'Start'}</button>
-                  <button type="button" data-varamap-osm-target="destination" data-varamap-osm-label="${safeLabel}" data-varamap-osm-lat="${f.lat.toFixed(6)}" data-varamap-osm-lng="${f.lng.toFixed(6)}" style="flex:1;background:#EFF6FF;color:#1A73E8;border:1px solid #BFDBFE;border-radius:6px;padding:3px 6px;font-size:10.5px;font-weight:700;cursor:pointer;">${lang === 'bn' ? 'গন্তব্য' : 'Dest'}</button>
-                </div>
-                <div style="margin-top:5px;padding-top:4px;border-top:1px solid #E5E7EB;font-size:10.5px;">
-                  <a href="${escapeHtml(f.osmUrl)}" target="_blank" rel="noopener noreferrer" style="color:#1A73E8;font-weight:600;text-decoration:none;">OpenStreetMap ↗</a>
-                </div>
-              </div>`
-            );
-          }
-          setOsmStopsLoading(false);
-        })
-        .catch(() => {
-          setOsmStopsLoading(false);
-        });
-    };
-
-    const scheduleLoad = () => {
-      if (timerId !== null) window.clearTimeout(timerId);
-      timerId = window.setTimeout(loadStops, 380);
-    };
-
-    loadStops();
-    map.on('moveend', scheduleLoad);
-
-    return () => {
-      map.off('moveend', scheduleLoad);
-      if (timerId !== null) window.clearTimeout(timerId);
-      abortCtrl?.abort();
-    };
-  }, [showOsmStops, lang]);
+    const id = window.setTimeout(() => {
+      mapRef.current?.invalidateSize({ animate: false });
+    }, 120);
+    return () => window.clearTimeout(id);
+  }, [pinMode]);
 
   // Verify bus stops directly against OpenStreetMap (Photon + Nominatim) when viewing a bus or connected journey
   useEffect(() => {
@@ -953,13 +840,11 @@ export function DhakaMapPanel({
         });
       }
     } else if (activeConnectedJourney) {
-      let busLegIdx = 0;
       const legs = activeConnectedJourney.legs;
-      const isMainMode = (m: string) =>
-        m === 'metro' || m === 'bus_non_ac' || m === 'bus_ac' || m === 'minibus' || m === 'laguna' || m === 'water_taxi';
+      const legColors = computeJourneyLegColors(legs);
 
       const mainSnapAnchors = legs.map((leg) => {
-        if (!isMainMode(leg.mode) || !leg.path || leg.path.length < 2) return null;
+        if (!isMainTransitMode(leg.mode) || !leg.path || leg.path.length < 2) return null;
         const prof = getRoadSnapProfile(leg.mode);
         return prof ? getCachedRoadSnap(leg.path, prof) : null;
       });
@@ -968,11 +853,8 @@ export function DhakaMapPanel({
         const leg = legs[li];
         if (!leg.path || leg.path.length < 2) continue;
 
-        if (isMainMode(leg.mode)) {
-          const mainColor = getMainTransitColor(leg.mode, busLegIdx);
-          if (leg.mode !== 'metro' && leg.mode !== 'laguna' && leg.mode !== 'water_taxi') {
-            busLegIdx += 1;
-          }
+        if (isMainTransitMode(leg.mode)) {
+          const mainColor = legColors[li];
           const badgeText =
             leg.mode === 'metro'
               ? (lang === 'bn' ? 'মেট্রো' : 'MRT-6')
@@ -1102,7 +984,13 @@ export function DhakaMapPanel({
     let cancelledMarkers = false;
 
     if (previewBus) {
-      const busColor = previewBus.isAc ? '#1D4ED8' : previewBus.mode === 'laguna' ? '#CA8A04' : previewBus.mode === 'water_taxi' ? '#0369A1' : '#0D6B53';
+      const busColor = previewBus.isAc
+        ? getMainModeBaseColor('bus_ac')
+        : previewBus.mode === 'laguna'
+          ? getMainModeBaseColor('laguna')
+          : previewBus.mode === 'water_taxi'
+            ? getMainModeBaseColor('water_taxi')
+            : getMainModeBaseColor('bus_non_ac');
       const total = previewBus.stopsBetween.length;
       const stopsBn = previewBus.stopsBetweenBn ?? previewBus.stopsBetween;
       const busModeKey =
@@ -1181,22 +1069,14 @@ export function DhakaMapPanel({
     }
 
     if (!previewBus && activeConnectedJourney) {
-      const mainLegs = activeConnectedJourney.legs.filter(
-        (l) =>
-          l.mode === 'metro' ||
-          l.mode === 'bus_non_ac' ||
-          l.mode === 'bus_ac' ||
-          l.mode === 'minibus' ||
-          l.mode === 'laguna' ||
-          l.mode === 'water_taxi'
-      );
-      let busLegIdx = 0;
+      const legColors = computeJourneyLegColors(activeConnectedJourney.legs);
+      const mainLegsWithIdx = activeConnectedJourney.legs
+        .map((l, idx) => ({ leg: l, idx }))
+        .filter(({ leg: l }) => isMainTransitMode(l.mode));
 
-      mainLegs.forEach((leg, mIdx) => {
-        const legColor = getMainTransitColor(leg.mode, busLegIdx);
-        if (leg.mode !== 'metro' && leg.mode !== 'laguna' && leg.mode !== 'water_taxi') {
-          busLegIdx += 1;
-        }
+      mainLegsWithIdx.forEach(({ leg, idx: legIdxInJourney }, mIdx) => {
+        const legColor = legColors[legIdxInJourney];
+        const mainLegs = mainLegsWithIdx;
         const legLabel = lang === 'bn' ? leg.labelBn : leg.label;
         const stopNamesEn = leg.stops ?? [];
         const stopNames = (lang === 'bn' ? leg.stopsBn : leg.stops) ?? leg.stops ?? leg.stopsBn ?? [];
@@ -1215,7 +1095,17 @@ export function DhakaMapPanel({
             const osmHit = rawEn ? osmResolvedMapRef.current.get(rawEn.trim().toLowerCase()) : undefined;
             let lat: number | undefined;
             let lng: number | undefined;
-            if (osmHit && osmHit.source === 'osm' && leg.mode !== 'metro') {
+            if (leg.mode === 'metro') {
+              const verified =
+                getVerifiedMrt6StationCoord(rawEn) ??
+                getVerifiedMrt6StationCoord(stopNames[i]);
+              if (verified) {
+                const snapped =
+                  pts.length >= 2 ? nearestPointOnPolyline(verified, pts) : verified;
+                lat = snapped.lat;
+                lng = snapped.lng;
+              }
+            } else if (osmHit && osmHit.source === 'osm') {
               lat = osmHit.lat;
               lng = osmHit.lng;
             } else if (exactAligned && pts[i]) {
@@ -1258,14 +1148,33 @@ export function DhakaMapPanel({
           ? osmResolvedMapRef.current.get(stopNamesEn[totalStops - 1].trim().toLowerCase())
           : undefined;
 
+        const metroStartVerified =
+          leg.mode === 'metro'
+            ? getVerifiedMrt6StationCoord(leg.fromName) ??
+              getVerifiedMrt6StationCoord(leg.fromNameBn)
+            : null;
+        const metroEndVerified =
+          leg.mode === 'metro'
+            ? getVerifiedMrt6StationCoord(leg.toName) ??
+              getVerifiedMrt6StationCoord(leg.toNameBn)
+            : null;
+
         const startPt =
-          startOsm && startOsm.source === 'osm' && leg.mode !== 'metro'
-            ? { lat: startOsm.lat, lng: startOsm.lng }
-            : leg.fromLatLng;
+          leg.mode === 'metro' && metroStartVerified
+            ? pts.length >= 2
+              ? nearestPointOnPolyline(metroStartVerified, pts)
+              : metroStartVerified
+            : startOsm && startOsm.source === 'osm' && leg.mode !== 'metro'
+              ? { lat: startOsm.lat, lng: startOsm.lng }
+              : leg.fromLatLng;
         const endPt =
-          endOsm && endOsm.source === 'osm' && leg.mode !== 'metro'
-            ? { lat: endOsm.lat, lng: endOsm.lng }
-            : leg.toLatLng;
+          leg.mode === 'metro' && metroEndVerified
+            ? pts.length >= 2
+              ? nearestPointOnPolyline(metroEndVerified, pts)
+              : metroEndVerified
+            : endOsm && endOsm.source === 'osm' && leg.mode !== 'metro'
+              ? { lat: endOsm.lat, lng: endOsm.lng }
+              : leg.toLatLng;
 
         // Boarding / Transfer marker at start of this leg
         const startMarker = L.marker([startPt.lat, startPt.lng], {
@@ -1290,25 +1199,45 @@ export function DhakaMapPanel({
           fromName
         );
 
-        // Final alighting marker at end of the last transit leg
+        // Alighting marker at end of the last transit leg, OR when a mid-journey transfer walk follows this leg
+        const nextJourneyLeg =
+          legIdxInJourney + 1 < activeConnectedJourney.legs.length
+            ? activeConnectedJourney.legs[legIdxInJourney + 1]
+            : null;
+        const hasTransferWalkAfter = Boolean(
+          !isLastMain && nextJourneyLeg && nextJourneyLeg.isFeeder
+        );
         let endMarker: L.Marker | null = null;
-        if (isLastMain) {
+        if (isLastMain || hasTransferWalkAfter) {
           endMarker = L.marker([endPt.lat, endPt.lng], {
-            icon: makeDotIcon('#DC2626', 14),
+            icon: makeDotIcon(isLastMain ? '#DC2626' : legColor, isLastMain ? 14 : 12),
             title: toName,
-            zIndexOffset: 380,
+            zIndexOffset: isLastMain ? 380 : 390,
           }).addTo(layer);
           endMarker.bindPopup(
             buildStopPopupHtml({
               displayName: toName,
-              subtitle: `${lang === 'bn' ? 'এখানে নামুন' : 'Alight here'} · ${legLabel}`,
+              subtitle: `${
+                hasTransferWalkAfter
+                  ? lang === 'bn'
+                    ? 'নেমে হেঁটে বদলান'
+                    : 'Alight & walk to transfer'
+                  : lang === 'bn'
+                    ? 'এখানে নামুন'
+                    : 'Alight here'
+              } · ${legLabel}`,
               lang,
               lat: endPt.lat,
               lng: endPt.lng,
               osm: endOsm,
             })
           );
-          bindStopBadgeTooltip(endMarker, '#DC2626', lang === 'bn' ? 'নামুন' : 'Alight', toName);
+          bindStopBadgeTooltip(
+            endMarker,
+            isLastMain ? '#DC2626' : legColor,
+            lang === 'bn' ? 'নামুন' : 'Alight',
+            toName
+          );
         }
 
         // Align bus stop markers onto the closest point of the main-road corridor (up to 900m for neighborhood midpoints like Paltan)
@@ -1332,7 +1261,7 @@ export function DhakaMapPanel({
       });
     }
 
-    if (origin) {
+    if (origin && Number.isFinite(origin.lat) && Number.isFinite(origin.lng)) {
       L.marker([origin.lat, origin.lng], {
         icon: makeBadgeIcon('#0D6B53', 'A', 28),
         title: origin.label,
@@ -1340,7 +1269,7 @@ export function DhakaMapPanel({
       }).addTo(layer);
     }
 
-    if (destination) {
+    if (destination && Number.isFinite(destination.lat) && Number.isFinite(destination.lng)) {
       L.marker([destination.lat, destination.lng], {
         icon: makeBadgeIcon('#EA4335', 'B', 28),
         title: destination.label,
@@ -1348,18 +1277,10 @@ export function DhakaMapPanel({
       }).addTo(layer);
     }
 
-    if (droppedPin && pinMode === 'none') {
-      L.marker([droppedPin.lat, droppedPin.lng], {
-        icon: makePinIcon('#1A73E8'),
-        title: copy.droppedPinTitle,
-        zIndexOffset: 500,
-      }).addTo(layer);
-    }
-
     const liveUserPoint =
       trackedPath.length > 0 ? trackedPath[trackedPath.length - 1] : userLocation;
 
-    if (liveUserPoint) {
+    if (liveUserPoint && Number.isFinite(liveUserPoint.lat) && Number.isFinite(liveUserPoint.lng)) {
       const accM = liveUserPoint.accuracy;
       if (typeof accM === 'number' && Number.isFinite(accM) && accM > 0) {
         L.circle([liveUserPoint.lat, liveUserPoint.lng], {
@@ -1385,44 +1306,135 @@ export function DhakaMapPanel({
   }, [
     origin,
     destination,
-    droppedPin,
-    pinMode,
     matchedBusRoute,
     activeConnectedJourney,
     previewBus,
     trackedPath,
     userLocation,
-    copy.droppedPinTitle,
     copy.yourLocation,
     lang,
     osmStopRevision,
   ]);
 
-  // Draw live GPS tracked breadcrumb polyline
+  // Isolated dropped pin layer so toggling pin mode never tears down route/stop markers
+  useEffect(() => {
+    const layer = droppedPinLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    if (
+      droppedPin &&
+      pinMode === 'none' &&
+      Number.isFinite(droppedPin.lat) &&
+      Number.isFinite(droppedPin.lng)
+    ) {
+      L.marker([droppedPin.lat, droppedPin.lng], {
+        icon: makePinIcon('#1A73E8'),
+        title: copy.droppedPinTitle,
+        zIndexOffset: 500,
+      }).addTo(layer);
+    }
+  }, [droppedPin, pinMode, copy.droppedPinTitle]);
+
+  // Draw live GPS tracked breadcrumb polyline + exact Boarding marker during active fare-meter ride;
+  // muted slate-gray dashed trail behind the blue dot during passive live location follow
   useEffect(() => {
     const layer = trackedLayerRef.current;
     if (!layer) return;
 
     layer.clearLayers();
-    if (trackedPath.length < 2) return;
+    if (trackedPath.length >= 2) {
+      L.polyline(
+        trackedPath.map((p) => [p.lat, p.lng] as [number, number]),
+        {
+          color: '#FFFFFF',
+          opacity: 0.9,
+          weight: 9,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }
+      ).addTo(layer);
+      L.polyline(
+        trackedPath.map((p) => [p.lat, p.lng] as [number, number]),
+        {
+          color: '#0D6B53',
+          opacity: 1,
+          weight: 5.5,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }
+      ).addTo(layer);
+    }
 
-    L.polyline(
-      trackedPath.map((p) => [p.lat, p.lng] as [number, number]),
-      {
-        color: '#0D6B53',
-        opacity: 1,
-        weight: 6,
+    // Distinct emerald Boarding pin so the passenger always sees exactly where "Start Ride & Track" began
+    if (isTracking && trackedPath.length >= 1) {
+      const startPt = trackedPath[0];
+      if (Number.isFinite(startPt.lat) && Number.isFinite(startPt.lng)) {
+        const boardMarker = L.marker([startPt.lat, startPt.lng], {
+          icon: makeBoardingIcon(),
+          title: lang === 'bn' ? 'যাত্রা শুরু' : 'Boarded here',
+          zIndexOffset: 560,
+        }).addTo(layer);
+        const startTimeStr = new Date(startPt.timestamp).toLocaleTimeString(
+          lang === 'bn' ? 'bn-BD' : 'en-US',
+          { hour: 'numeric', minute: '2-digit' }
+        );
+        const spotText = boardingSpotLabel ? escapeHtml(boardingSpotLabel) : '';
+        boardMarker.bindPopup(
+          `<div style="font-size:12px;line-height:1.35;">
+            <strong style="color:#0D6B53;">${lang === 'bn' ? 'এখান থেকে উঠেছেন' : 'Boarded here'}</strong>
+            ${spotText ? `<div style="color:#111827;margin-top:2px;">${spotText}</div>` : ''}
+            <div style="color:#6B7280;font-size:10.5px;margin-top:2px;">${startTimeStr}</div>
+          </div>`
+        );
+        boardMarker.bindTooltip(
+          `<span style="font-size:10px;font-weight:700;color:#ffffff;">${lang === 'bn' ? 'উঠেছেন' : 'Boarded'}</span>`,
+          {
+            permanent: true,
+            direction: 'top',
+            offset: [0, -10],
+            opacity: 0.96,
+            className: '!bg-[#0D6B53] !border !border-white !rounded-md !px-1.5 !py-0.5 !shadow-md',
+          }
+        );
       }
-    ).addTo(layer);
-  }, [trackedPath]);
+      return;
+    }
 
-  // Auto-follow user dot during live tracking
+    if (trackedPath.length >= 2) return;
+
+    if (liveTrail.length >= 2) {
+      const latlngs = liveTrail.map((p) => [p.lat, p.lng] as [number, number]);
+      L.polyline(latlngs, {
+        color: '#FFFFFF',
+        opacity: 0.85,
+        weight: 8.5,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(layer);
+      L.polyline(latlngs, {
+        color: '#64748B',
+        opacity: 0.95,
+        weight: 5,
+        dashArray: '8, 7',
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(layer);
+    }
+  }, [trackedPath, liveTrail, isTracking, boardingSpotLabel, lang]);
+
+  // Auto-follow user dot during live ride tracking OR continuous Google Maps-style live locate
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !isTracking || !followUser || trackedPath.length === 0) return;
-    const last = trackedPath[trackedPath.length - 1];
-    map.panTo([last.lat, last.lng], { animate: true });
-  }, [isTracking, followUser, trackedPath]);
+    if (!map || !followUser) return;
+    if (isTracking && trackedPath.length > 0) {
+      const last = trackedPath[trackedPath.length - 1];
+      map.panTo([last.lat, last.lng], { animate: true });
+      return;
+    }
+    if (liveLocateActive && userLocation) {
+      map.panTo([userLocation.lat, userLocation.lng], { animate: true });
+    }
+  }, [isTracking, liveLocateActive, followUser, trackedPath, userLocation]);
 
   // Manual recenter trigger (My Location button always focuses the user's live dot, never hijacked by route changes)
   useEffect(() => {
@@ -1436,7 +1448,7 @@ export function DhakaMapPanel({
       const last = latestTracked[latestTracked.length - 1];
       map.setView([last.lat, last.lng], Math.max(map.getZoom(), 16), { animate: true });
     } else if (latestUser) {
-      map.setView([latestUser.lat, latestUser.lng], 15, { animate: true });
+      map.setView([latestUser.lat, latestUser.lng], Math.max(map.getZoom(), 16), { animate: true });
     } else if (latestOrigin) {
       map.setView([latestOrigin.lat, latestOrigin.lng], 15, { animate: true });
     } else {
@@ -1448,134 +1460,111 @@ export function DhakaMapPanel({
     <div className="relative h-full w-full bg-[#E8EEF0]">
       <div
         ref={containerRef}
-        className={`h-full w-full z-0 ${pinMode !== 'none' ? 'cursor-crosshair' : ''}`}
+        className="h-full w-full z-0"
       />
 
-      {/* Pin mode / loading status pill floating just under search bar */}
+      {/* Pin mode pill (solid background avoids Android Chrome backdrop-blur GPU artifact) */}
       {pinMode !== 'none' && (
         <div className="pointer-events-none fixed left-3 right-3 top-[116px] z-20 flex justify-center lg:left-[400px] lg:top-4">
-          <div className="rounded-full bg-[#111827]/90 px-3.5 py-1.5 text-[11px] font-medium text-white shadow-lg backdrop-blur-sm">
-            {pinMode === 'origin' ? copy.pinActiveOrigin : copy.pinActiveDest}
+          <div className="pointer-events-auto flex items-center gap-2 rounded-full bg-[#111827] px-3.5 py-1.5 text-[11px] font-medium text-white shadow-lg">
+            <span>{pinMode === 'origin' ? copy.pinActiveOrigin : copy.pinActiveDest}</span>
+            {onCancelPinMode && (
+              <button
+                type="button"
+                onClick={onCancelPinMode}
+                aria-label={lang === 'bn' ? 'বাতিল করুন' : 'Cancel'}
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white/20 text-white hover:bg-white/30"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {isLoadingRoutes && (
         <div className="pointer-events-none fixed left-3 right-3 top-[116px] z-20 flex justify-center lg:left-[400px] lg:top-4">
-          <div className="rounded-full border border-[#DADCE0] bg-white/95 px-3.5 py-1.5 text-[11px] font-medium text-[#111827] shadow-md backdrop-blur-sm">
+          <div className="rounded-full border border-[#DADCE0] bg-white px-3.5 py-1.5 text-[11px] font-medium text-[#111827] shadow-md">
             {copy.calculatingRoutes}
           </div>
         </div>
       )}
 
-      {/* Compact Floating OpenStreetMap Layers & Live Transit Stops Control */}
-      {!isTracking && (
-        <div className="fixed right-3 top-[66px] z-[26] flex flex-col items-end gap-2 lg:right-4 lg:top-4">
-          <button
-            type="button"
-            onClick={() => setLayersMenuOpen((o) => !o)}
-            aria-label={lang === 'bn' ? 'ম্যাপ লেয়ার ও ওএসএম স্টপ' : 'Map layers & OSM stops'}
-            title={lang === 'bn' ? 'ম্যাপ লেয়ার ও ওএসএম স্টপ' : 'Map layers & OSM stops'}
-            className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-[0_2px_8px_rgba(0,0,0,0.16)] transition-colors ${
-              layersMenuOpen || showOsmStops
-                ? 'border-[#0D6B53] bg-[#0D6B53] text-white'
-                : 'border-[#DADCE0] bg-white text-[#3C4043] hover:bg-[#F8FAFC]'
-            }`}
-          >
-            <Layers className="h-4.5 w-4.5" />
-          </button>
-
-          {layersMenuOpen && (
-            <div className="w-56 overflow-hidden rounded-2xl border border-[#DADCE0] bg-white/98 p-2.5 shadow-xl backdrop-blur-sm">
-              <div className="px-1.5 pb-1.5 text-[10px] font-bold uppercase tracking-wide text-[#5F6368]">
-                {lang === 'bn' ? 'OpenStreetMap লেয়ার' : 'OpenStreetMap Layers'}
-              </div>
-              <div className="space-y-1">
-                {OSM_TILE_LAYERS.map((layerCfg) => {
-                  const active = activeTileId === layerCfg.id;
-                  return (
-                    <button
-                      key={layerCfg.id}
-                      type="button"
-                      onClick={() => setActiveTileId(layerCfg.id)}
-                      className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-semibold transition-colors ${
-                        active
-                          ? 'bg-[#ECFDF5] text-[#0D6B53]'
-                          : 'text-[#374151] hover:bg-[#F1F5F9]'
-                      }`}
-                    >
-                      <span>{lang === 'bn' ? layerCfg.labelBn : layerCfg.labelEn}</span>
-                      <span
-                        className={`h-2.5 w-2.5 rounded-full border ${
-                          active
-                            ? 'border-[#0D6B53] bg-[#0D6B53]'
-                            : 'border-[#CBD5E1] bg-white'
-                        }`}
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="my-2 border-t border-[#ECEFF1]" />
-
-              <button
-                type="button"
-                onClick={() => setShowOsmStops((v) => !v)}
-                className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-[11.5px] font-semibold transition-colors ${
-                  showOsmStops
-                    ? 'border-[#0D6B53] bg-[#ECFDF5] text-[#0D6B53]'
-                    : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#374151] hover:bg-[#F1F5F9]'
-                }`}
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Bus className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    {lang === 'bn' ? 'লাইভ বাস/মেট্রো স্টপ' : 'Live OSM Transit Stops'}
-                  </span>
-                </span>
-                {osmStopsLoading ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                ) : (
-                  <span className="text-[10px] font-bold">
-                    {showOsmStops ? (lang === 'bn' ? 'চালু' : 'ON') : (lang === 'bn' ? 'বন্ধ' : 'OFF')}
-                  </span>
-                )}
-              </button>
-              {showOsmStops && osmStopsHint && (
-                <div className="mt-1 px-1.5 text-[10px] text-[#B45309]">{osmStopsHint}</div>
-              )}
-              {showOsmStops && !osmStopsHint && (
-                <div className="mt-1 px-1.5 text-[10px] text-[#6B7280]">
-                  {lang === 'bn'
-                    ? 'Overpass API থেকে আসল স্টপ দেখানো হচ্ছে'
-                    : 'Loaded live from Overpass API'}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Clean color-coded map legend ONLY when a mixed route is active */}
+      {/* Clean color-coded map legend ONLY when a mixed route is active — matches actual rendered leg colors */}
       {(previewBus || activeConnectedJourney) && !isTracking && (() => {
+        const activeLegs = activeConnectedJourney?.legs ?? [];
+        const activeLegColors = computeJourneyLegColors(activeLegs);
+        const mainLegendItems: Array<{ key: string; color: string; label: string }> = [];
+
+        if (previewBus) {
+          const pColor = previewBus.isAc
+            ? getMainModeBaseColor('bus_ac')
+            : previewBus.mode === 'laguna'
+              ? getMainModeBaseColor('laguna')
+              : previewBus.mode === 'water_taxi'
+                ? getMainModeBaseColor('water_taxi')
+                : getMainModeBaseColor('bus_non_ac');
+          const pLabel =
+            previewBus.mode === 'laguna'
+              ? (lang === 'bn' ? 'লেগুনা' : 'Laguna')
+              : previewBus.mode === 'water_taxi'
+                ? (lang === 'bn' ? 'ওয়াটার ট্যাক্সি' : 'Water Taxi')
+                : previewBus.isAc
+                  ? (lang === 'bn' ? 'এসি বাস' : 'AC Bus')
+                  : (lang === 'bn' ? 'বাস' : 'Bus');
+          mainLegendItems.push({ key: 'preview-main', color: pColor, label: pLabel });
+        } else {
+          let busCount = 0;
+          activeLegs.forEach((l, idx) => {
+            if (!isMainTransitMode(l.mode)) return;
+            const color = activeLegColors[idx];
+            let label: string;
+            if (l.mode === 'metro') {
+              label = lang === 'bn' ? 'মেট্রো' : 'Metro';
+            } else if (l.mode === 'water_taxi') {
+              label = lang === 'bn' ? 'ওয়াটার ট্যাক্সি' : 'Water Taxi';
+            } else if (l.mode === 'laguna') {
+              label = lang === 'bn' ? 'লেগুনা' : 'Laguna';
+            } else {
+              busCount += 1;
+              const rawName = (lang === 'bn' ? l.labelBn : l.label).split(' / ')[0].trim();
+              const shortName = rawName
+                .replace(/^এসি বাস\s*\((.+)\)$/i, '$1')
+                .replace(/^AC Bus\s*\((.+)\)$/i, '$1')
+                .trim();
+              label =
+                shortName.length > 0 && shortName.length <= 16
+                  ? shortName
+                  : lang === 'bn'
+                    ? `${busCount === 1 ? '১ম' : busCount === 2 ? '২য়' : `${busCount}য়`} বাস`
+                    : `Bus ${busCount}`;
+            }
+            mainLegendItems.push({ key: `main-${idx}`, color, label });
+          });
+        }
+
         const hasWalk = previewBus
           ? previewBus.originAccess?.mode === 'walk' || previewBus.destAccess?.mode === 'walk'
-          : Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'walk'));
+          : activeLegs.some((l) => l.mode === 'walk');
         const hasRickshaw = previewBus
           ? previewBus.originAccess?.mode === 'rickshaw' || previewBus.destAccess?.mode === 'rickshaw'
-          : Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'rickshaw'));
-        const hasERickshaw = Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'e_rickshaw'));
-        const hasCng = Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'cng'));
-        const hasBike = Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'bike'));
-        const hasTaxiCar = Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'taxi_car'));
-        const hasMinibus = Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'minibus'));
-        const hasMetro = Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'metro'));
-        const hasLaguna = Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'laguna'));
-        const hasWaterTaxi = Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'water_taxi'));
-        const hasBus = Boolean(previewBus) || Boolean(activeConnectedJourney?.legs.some((l) => l.mode === 'bus_non_ac' || l.mode === 'bus_ac'));
-        const hasSecondBus = (activeConnectedJourney?.legs.filter((l) => l.mode === 'bus_non_ac' || l.mode === 'bus_ac' || l.mode === 'minibus').length ?? 0) >= 2;
-        if (!hasBus && !hasMetro && !hasLaguna && !hasWaterTaxi && !hasMinibus && !hasWalk && !hasRickshaw && !hasERickshaw && !hasCng && !hasBike && !hasTaxiCar && !hasSecondBus) return null;
+          : activeLegs.some((l) => l.mode === 'rickshaw');
+        const hasERickshaw = activeLegs.some((l) => l.mode === 'e_rickshaw');
+        const hasCng = activeLegs.some((l) => l.mode === 'cng');
+        const hasBike = activeLegs.some((l) => l.mode === 'bike');
+        const hasTaxiCar = activeLegs.some((l) => l.mode === 'taxi_car');
+
+        if (
+          mainLegendItems.length === 0 &&
+          !hasWalk &&
+          !hasRickshaw &&
+          !hasERickshaw &&
+          !hasCng &&
+          !hasBike &&
+          !hasTaxiCar
+        ) {
+          return null;
+        }
 
         return (
           <div
@@ -1587,45 +1576,15 @@ export function DhakaMapPanel({
                   : 'bottom-[calc(50dvh+10px)]'
             }`}
           >
-            {hasMetro && (
-              <span className="inline-flex items-center gap-1">
-                <span className="h-[5px] w-4 rounded-full bg-[#0F766E]" />
-                {lang === 'bn' ? 'মেট্রো' : 'Metro'}
-              </span>
-            )}
-            {hasWaterTaxi && (
-              <span className="inline-flex items-center gap-1">
-                <span className="h-[5px] w-4 rounded-full bg-[#0369A1]" />
-                {lang === 'bn' ? 'ওয়াটার ট্যাক্সি' : 'Water Taxi'}
-              </span>
-            )}
-            {hasLaguna && (
-              <span className="inline-flex items-center gap-1">
-                <span className="h-[5px] w-4 rounded-full bg-[#CA8A04]" />
-                {lang === 'bn' ? 'লেগুনা' : 'Laguna'}
-              </span>
-            )}
-            {hasBus && (
-              <span className="inline-flex items-center gap-1">
+            {mainLegendItems.map((item) => (
+              <span key={item.key} className="inline-flex items-center gap-1">
                 <span
                   className="h-[5px] w-4 rounded-full"
-                  style={{ backgroundColor: previewBus?.isAc ? '#1D4ED8' : '#0D6B53' }}
+                  style={{ backgroundColor: item.color }}
                 />
-                {lang === 'bn' ? (previewBus?.isAc ? 'এসি বাস' : 'বাস') : (previewBus?.isAc ? 'AC Bus' : 'Bus')}
+                {item.label}
               </span>
-            )}
-            {hasMinibus && (
-              <span className="inline-flex items-center gap-1">
-                <span className="h-[5px] w-4 rounded-full bg-[#0284C7]" />
-                {lang === 'bn' ? 'মিনিবাস' : 'Minibus'}
-              </span>
-            )}
-            {hasSecondBus && (
-              <span className="inline-flex items-center gap-1">
-                <span className="h-[5px] w-4 rounded-full bg-[#7C3AED]" />
-                {lang === 'bn' ? '২য় বাস' : '2nd Bus'}
-              </span>
-            )}
+            ))}
             {hasRickshaw && (
               <span className="inline-flex items-center gap-1">
                 <span className="w-4 border-t-[3.5px] border-dotted border-[#D97706]" />

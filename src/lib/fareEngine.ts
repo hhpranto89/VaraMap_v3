@@ -18,6 +18,7 @@ import type {
   VehicleRule,
 } from '../types/fares';
 import { formatNum } from './i18n';
+import { sliceMrt6Track } from './mrt6Track';
 
 /** Greater Dhaka service bounding box used to restrict search, pin-drops, and map viewport */
 export const DHAKA_BOUNDS = {
@@ -629,12 +630,11 @@ export function matchMetroTrip(
     if (oNear.distanceKm > maxGapKm || dNear.distanceKm > maxGapKm) continue;
 
     const step = oNear.index < dNear.index ? 1 : -1;
-    const path: Array<{ lat: number; lng: number }> = [];
     const stationsPassed: BusStop[] = [];
     for (let i = oNear.index; i !== dNear.index + step; i += step) {
-      path.push({ lat: line.stations[i].lat, lng: line.stations[i].lng });
       stationsPassed.push(line.stations[i]);
     }
+    const path = sliceMrt6Track(oNear.stop, dNear.stop);
 
     const railDistanceKm = Number(
       Math.max(0.8, Math.abs(dNear.stop.kmFromStart - oNear.stop.kmFromStart)).toFixed(1)
@@ -799,7 +799,7 @@ export function buildConnectedJourneys(
       distanceKm: metroMatch.railDistanceKm,
       durationMin: metroMatch.durationMin,
       fare: metroMatch.fare,
-      color: metroMatch.line.color || '#008060',
+      color: '#7C3AED',
       path: metroMatch.path,
       stopsCount: metroMatch.stopsCount,
       stops: metroMatch.stationsPassed.map((s) => s.name),

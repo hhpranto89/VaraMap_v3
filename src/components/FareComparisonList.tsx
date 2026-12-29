@@ -17,6 +17,10 @@ import {
   UI_COPY,
 } from '../lib/i18n';
 import type { MetroOperatingStatus } from '../lib/mixedRouting';
+import {
+  computeJourneyLegColors,
+  isMainTransitMode,
+} from '../lib/routeColors';
 import type {
   CachedTariffRecord,
   CalculatedVehicleFare,
@@ -65,46 +69,8 @@ const FEEDER_MODES: Array<{
   { id: 'taxi_car', bn: 'ট্যাক্সি/কার', en: 'Taxi/Car', color: '#2563EB' },
 ];
 
-function getLegColor(leg: ConnectedLeg, priorBusCount: number): string {
-  switch (leg.mode) {
-    case 'metro':
-      return '#0F766E';
-    case 'bus_ac':
-      return '#1D4ED8';
-    case 'minibus':
-      return '#0284C7';
-    case 'bus_non_ac':
-      return priorBusCount >= 1 ? '#7C3AED' : '#0D6B53';
-    case 'laguna':
-      return '#CA8A04';
-    case 'water_taxi':
-      return '#0369A1';
-    case 'rickshaw':
-      return '#D97706';
-    case 'e_rickshaw':
-      return '#0891B2';
-    case 'cng':
-      return '#16A34A';
-    case 'bike':
-      return '#EA580C';
-    case 'taxi_car':
-      return '#2563EB';
-    case 'walk':
-      return '#475569';
-    default:
-      return leg.color || '#475569';
-  }
-}
-
 function isMainTransitLeg(leg: ConnectedLeg): boolean {
-  return (
-    leg.mode === 'metro' ||
-    leg.mode === 'bus_non_ac' ||
-    leg.mode === 'bus_ac' ||
-    leg.mode === 'minibus' ||
-    leg.mode === 'laguna' ||
-    leg.mode === 'water_taxi'
-  );
+  return isMainTransitMode(leg.mode);
 }
 
 const SHORT_WEEKDAY_BN = ['রবি', 'সোম', 'মঙ্গল', 'বুধ', 'বৃহঃ', 'শুক্র', 'শনি'];
@@ -328,7 +294,6 @@ export function FareComparisonList({
             const totalBusLegs = journey.legs.filter(
               (l) => l.mode === 'bus_non_ac' || l.mode === 'bus_ac' || l.mode === 'minibus'
             ).length;
-            let priorBusCount = 0;
 
             return (
               <div
@@ -361,74 +326,6 @@ export function FareComparisonList({
                         <span className="mx-1" aria-hidden="true">·</span>
                         {formatDuration(journey.totalDurationMin, lang)}
                       </div>
-
-                      {/* Single-line horizontally scrollable leg summary pills when collapsed */}
-                      {!isExpanded && (
-                        <div className="mt-1.5 flex flex-nowrap items-center gap-1 overflow-x-auto pb-0.5 clean-scroll">
-                          {journey.legs.map((leg, idx) => {
-                            const isMain = isMainTransitLeg(leg);
-                            const color = getLegColor(leg, priorBusCount);
-                            if (
-                              leg.mode === 'bus_non_ac' ||
-                              leg.mode === 'bus_ac' ||
-                              leg.mode === 'minibus'
-                            ) {
-                              priorBusCount += 1;
-                            }
-                            const pillLabel =
-                              isDistinctRouteCode(leg) && leg.mode === 'metro'
-                                ? leg.routeCode
-                                : lang === 'bn'
-                                  ? leg.labelBn
-                                  : leg.label;
-                            return (
-                              <div
-                                key={`${journey.id}-pill-${idx}`}
-                                className="flex shrink-0 items-center gap-1"
-                              >
-                                {idx > 0 && (
-                                  <ArrowRight
-                                    className="h-2.5 w-2.5 shrink-0 text-[#9AA0A6]"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                <span
-                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-tight"
-                                  style={{
-                                    backgroundColor: isMain ? color : '#FFFFFF',
-                                    color: isMain ? '#FFFFFF' : color,
-                                    border: isMain
-                                      ? `1.5px solid ${color}`
-                                      : `1.5px dashed ${color}`,
-                                  }}
-                                >
-                                  {leg.mode === 'walk' ? (
-                                    <Footprints className="h-3 w-3 shrink-0" />
-                                  ) : (
-                                    <VehicleIcon id={leg.mode} className="h-3.5 w-3.5 shrink-0" />
-                                  )}
-                                  <span>{pillLabel}</span>
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      <div className="mt-1 inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[#1A73E8]">
-                        {isExpanded
-                          ? lang === 'bn'
-                            ? 'ফ্লোচার্ট বন্ধ'
-                            : 'Hide flowchart'
-                          : lang === 'bn'
-                            ? 'ফ্লোচার্ট দেখুন'
-                            : 'View flowchart'}
-                        {isExpanded ? (
-                          <ChevronUp className="h-3 w-3" />
-                        ) : (
-                          <ChevronDown className="h-3 w-3" />
-                        )}
-                      </div>
                     </div>
 
                     {/* Total fare + compact sum equation right underneath it */}
@@ -437,7 +334,7 @@ export function FareComparisonList({
                         {formatCurrency(journey.totalFare, currencySymbol, lang)}
                       </div>
                       {journey.legs.length > 1 ? (
-                        <div className="mt-0.5 max-w-[126px] break-words text-[9.5px] font-medium leading-tight text-[#5F6368]">
+                        <div className="mt-0.5 whitespace-nowrap text-[9.5px] font-medium leading-tight text-[#5F6368]">
                           {journey.legs.map((l) => formatLegShortFare(l.fare)).join(' + ')}
                         </div>
                       ) : (
@@ -446,6 +343,70 @@ export function FareComparisonList({
                         </div>
                       )}
                     </div>
+                  </div>
+
+                  {/* Full-width single-line scrollable leg summary pills when collapsed */}
+                  {!isExpanded && (
+                    <div className="mt-2 flex w-full flex-nowrap items-center gap-1 overflow-x-auto pb-1.5 clean-scroll">
+                      {(() => {
+                        const pillColors = computeJourneyLegColors(journey.legs);
+                        return journey.legs.map((leg, idx) => {
+                          const isMain = isMainTransitLeg(leg);
+                          const color = pillColors[idx];
+                          const pillLabel =
+                            isDistinctRouteCode(leg) && leg.mode === 'metro'
+                              ? leg.routeCode
+                              : lang === 'bn'
+                                ? leg.labelBn
+                                : leg.label;
+                          return (
+                            <div
+                              key={`${journey.id}-pill-${idx}`}
+                              className="flex shrink-0 items-center gap-1"
+                            >
+                              {idx > 0 && (
+                                <ArrowRight
+                                  className="h-2.5 w-2.5 shrink-0 text-[#9AA0A6]"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-tight"
+                                style={{
+                                  backgroundColor: isMain ? color : '#FFFFFF',
+                                  color: isMain ? '#FFFFFF' : color,
+                                  border: isMain
+                                    ? `1.5px solid ${color}`
+                                    : `1.5px dashed ${color}`,
+                                }}
+                              >
+                                {leg.mode === 'walk' ? (
+                                  <Footprints className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <VehicleIcon id={leg.mode} className="h-3.5 w-3.5 shrink-0" />
+                                )}
+                                <span>{pillLabel}</span>
+                              </span>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  )}
+
+                  <div className="mt-1 inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[#1A73E8]">
+                    {isExpanded
+                      ? lang === 'bn'
+                        ? 'ফ্লোচার্ট বন্ধ'
+                        : 'Hide flowchart'
+                      : lang === 'bn'
+                        ? 'ফ্লোচার্ট দেখুন'
+                        : 'View flowchart'}
+                    {isExpanded ? (
+                      <ChevronUp className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
+                    )}
                   </div>
                 </button>
 
@@ -456,15 +417,8 @@ export function FareComparisonList({
                   const firstIsMain = isMainTransitLeg(firstLeg);
                   const lastIsMain = isMainTransitLeg(lastLeg);
 
-                  // Precompute exact color per leg so adjacent spine segments transition seamlessly
-                  const legColors: string[] = [];
-                  let bCounter = 0;
-                  for (const l of journey.legs) {
-                    legColors.push(getLegColor(l, bCounter));
-                    if (l.mode === 'bus_non_ac' || l.mode === 'bus_ac' || l.mode === 'minibus') {
-                      bCounter += 1;
-                    }
-                  }
+                  // Precompute exact color per leg using the shared single source of truth
+                  const legColors = computeJourneyLegColors(journey.legs);
 
                   let busNumberCounter = 0;
 
@@ -520,7 +474,8 @@ export function FareComparisonList({
                         const nextLeg = idx < journey.legs.length - 1 ? journey.legs[idx + 1] : null;
                         const nextColor = nextLeg ? legColors[idx + 1] : color;
                         const nextIsMain = nextLeg ? isMainTransitLeg(nextLeg) : false;
-                        const isTransferHere = prevIsMain && isMain;
+                        const isTransferHere =
+                          (prevIsMain && isMain) || (!prevIsMain && isMain && idx >= 2);
 
                         const stopList =
                           (lang === 'bn' ? leg.stopsBn : leg.stops) ??
@@ -745,8 +700,12 @@ export function FareComparisonList({
                                   <ChevronDown className="h-3 w-3 shrink-0" />
                                 </button>
                                 <span className="whitespace-nowrap text-[10px] leading-snug text-[#64748B]">
-                                  {formatNum(leg.distanceKm, lang, 1)} {copy.distanceUnit} ·{' '}
-                                  {formatDuration(leg.durationMin, lang)}
+                                  {leg.distanceKm < 1
+                                    ? lang === 'bn'
+                                      ? `${formatNum(Math.round(leg.distanceKm * 1000), lang)} মি.`
+                                      : `${Math.round(leg.distanceKm * 1000)} m`
+                                    : `${formatNum(leg.distanceKm, lang, 1)} ${copy.distanceUnit}`}{' '}
+                                  · {formatDuration(leg.durationMin, lang)}
                                 </span>
 
                                 {isFeederMenuOpen && (
