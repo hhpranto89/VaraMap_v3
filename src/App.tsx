@@ -27,6 +27,7 @@ import { DhakaMapPanel, type PinMode } from './components/DhakaMapPanel';
 import { FareComparisonList } from './components/FareComparisonList';
 import { GoogleMapsIcon } from './components/GoogleMapsIcon';
 import { getBoardingText, LiveTrackerBar } from './components/LiveTrackerBar';
+import { LocationPermissionModal } from './components/LocationPermissionModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OfficialFareGuideView } from './components/OfficialFareGuideView';
 import { OsmNoteReportModal } from './components/OsmNoteReportModal';
@@ -139,6 +140,8 @@ export default function App() {
   const [geoLoading, setGeoLoading] = useState(false);
   const [originGpsLoading, setOriginGpsLoading] = useState(false);
   const [tripNotice, setTripNotice] = useState<string | null>(null);
+  const [locationModalAction, setLocationModalAction] = useState<'locate' | 'origin' | null>(null);
+  const [showLocationAskBanner, setShowLocationAskBanner] = useState(false);
 
   // Bottom sheet state — starts collapsed at 'peek' so the map & road route always show first!
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('peek');
@@ -313,14 +316,11 @@ export default function App() {
         setGeoLoading(true);
       }
 
-      if (startLiveWatch) {
-        setLiveLocateActive(true);
+      if (startLiveWatch && forceFresh && liveLocateActive) {
         setGpsLost(false);
         // Reset drift filter & restart watchPosition so re-tapping always re-verifies real GPS
-        if (forceFresh) {
-          liveLastGoodRef.current = null;
-          setGpsRestartNonce((n) => n + 1);
-        }
+        liveLastGoodRef.current = null;
+        setGpsRestartNonce((n) => n + 1);
       }
 
       // Immediately recenter to cached dot while fetching fresh GPS fix
@@ -338,8 +338,11 @@ export default function App() {
           return;
         }
         setUserLocation({ lat: latitude, lng: longitude, accuracy });
+        setShowLocationAskBanner(false);
+        setLocationModalAction(null);
         liveLastGoodRef.current = { lat: latitude, lng: longitude, timestamp: Date.now(), accuracy };
         if (startLiveWatch) {
+          setLiveLocateActive(true);
           setLiveTrail((prev) => {
             if (prev.length === 0) return [{ lat: latitude, lng: longitude }];
             const last = prev[prev.length - 1];
@@ -393,11 +396,9 @@ export default function App() {
         if (err.code === 1) {
           setLiveLocateActive(false);
           setGpsLost(false);
-          setTripNotice(
-            lang === 'bn'
-              ? 'লোকেশন পারমিশন বন্ধ আছে। ব্রাউজার/ফোন সেটিংস থেকে চালু করুন বা ম্যাপে পিন দিন।'
-              : 'Location permission blocked. Enable it in browser/device settings or tap the map.'
-          );
+          setShowLocationAskBanner(false);
+          setLocationModalAction(setAsOrigin ? 'origin' : 'locate');
+          setTripNotice(null);
         } else if (err.code === 3) {
           if (startLiveWatch) setGpsLost(true);
           setTripNotice(
@@ -433,7 +434,7 @@ export default function App() {
         { enableHighAccuracy: true, timeout: 7000, maximumAge: forceFresh ? 0 : 60000 }
       );
     },
-    [copy.geoDenied, copy.outsideDhaka, copy.yourLocation, lang, userLocation]
+    [copy.geoDenied, copy.outsideDhaka, copy.yourLocation, lang, liveLocateActive, userLocation]
   );
 
   // Continuous Google Maps-style real-time GPS watch (when user taps My Location once, no need to keep tapping!)
@@ -503,11 +504,9 @@ export default function App() {
         if (err.code === 1) {
           setLiveLocateActive(false);
           setGpsLost(false);
-          setTripNotice(
-            lang === 'bn'
-              ? 'লোকেশন পারমিশন বন্ধ আছে। ব্রাউজার/ফোন সেটিংস থেকে চালু করুন।'
-              : copy.geoDenied
-          );
+          setShowLocationAskBanner(false);
+          setLocationModalAction('locate');
+          setTripNotice(null);
         } else {
           setGpsLost(true);
         }
@@ -534,16 +533,32 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [liveLocateActive, isTracking]);
 
-  // Silently show the user's live blue dot on load if geolocation permission was already granted
+  // On load: silently show blue dot if granted, or offer a clean one-tap prompt pill if undecided
   useEffect(() => {
     if (!navigator.geolocation || typeof navigator.permissions?.query !== 'function') return;
     let cancelled = false;
     navigator.permissions
       .query({ name: 'geolocation' as PermissionName })
       .then((status) => {
-        if (!cancelled && status.state === 'granted') {
+        if (cancelled) return;
+        if (status.state === 'granted') {
           locateUser({ setAsOrigin: false, recenter: false, silent: true });
+        } else if (status.state === 'prompt') {
+          try {
+            const dismissed = window.localStorage.getItem('varamap_loc_ask_dismissed');
+            if (dismissed !== '1') setShowLocationAskBanner(true);
+          } catch {
+            setShowLocationAskBanner(true);
+          }
         }
+        status.onchange = () => {
+          if (status.state === 'granted') {
+            setShowLocationAskBanner(false);
+            setLocationModalAction(null);
+          } else if (status.state === 'denied') {
+            setShowLocationAskBanner(false);
+          }
+        };
       })
       .catch(() => {
         // Permissions API unsupported — skip silently
@@ -1072,6 +1087,8 @@ export default function App() {
         return;
       }
       setUserLocation({ lat: latitude, lng: longitude, accuracy });
+      setShowLocationAskBanner(false);
+      setLocationModalAction(null);
       liveLastGoodRef.current = { lat: latitude, lng: longitude, timestamp: Date.now(), accuracy };
       setOrigin({
         lat: latitude,
@@ -1105,11 +1122,9 @@ export default function App() {
     const handleOriginErr = (err: GeolocationPositionError) => {
       setOriginGpsLoading(false);
       if (err.code === 1) {
-        setTripNotice(
-          lang === 'bn'
-            ? 'লোকেশন পারমিশন বন্ধ আছে। ব্রাউজার/ফোন সেটিংস থেকে চালু করুন বা ম্যাপে পিন দিন।'
-            : 'Location permission blocked. Enable it in browser/device settings or tap the map.'
-        );
+        setShowLocationAskBanner(false);
+        setLocationModalAction('origin');
+        setTripNotice(null);
       } else if (err.code === 3) {
         setTripNotice(
           lang === 'bn'
@@ -1222,11 +1237,9 @@ export default function App() {
       },
       (err) => {
         if (err.code === 1) {
-          setTripNotice(
-            lang === 'bn'
-              ? 'লোকেশন পারমিশন বন্ধ আছে। ব্রাউজার/ফোন সেটিংস থেকে চালু করুন।'
-              : copy.geoDenied
-          );
+          setShowLocationAskBanner(false);
+          setLocationModalAction('locate');
+          setTripNotice(null);
         } else if (err.code === 2) {
           setTripNotice(
             lang === 'bn'
@@ -2014,7 +2027,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setTripNotice(null)}
-                className="fixed left-1/2 top-16 z-40 max-w-[90vw] -translate-x-1/2 truncate rounded-full bg-[#202124]/92 px-3.5 py-1.5 text-[11px] font-medium text-white shadow-lg"
+                className="fixed left-1/2 top-16 z-40 max-w-[92vw] -translate-x-1/2 rounded-2xl bg-[#202124]/92 px-3.5 py-2 text-center text-[11px] font-medium leading-snug text-white shadow-lg"
               >
                 {tripNotice}
               </button>
@@ -2499,6 +2512,82 @@ export default function App() {
           )}
 
         <OfflineIndicator lang={lang} />
+
+        {/* Unobtrusive one-tap permission prompt pill when browser hasn't asked yet */}
+        {showLocationAskBanner &&
+          route === 'calculator' &&
+          !isTracking &&
+          !hasTrip &&
+          !droppedPin &&
+          !locationModalAction && (
+            <div className="fixed bottom-4 left-3 right-20 z-[26] flex items-center gap-2 rounded-2xl border border-[#DBEAFE] bg-white px-3 py-2 shadow-[0_4px_16px_rgba(0,0,0,0.14)] lg:bottom-6 lg:left-4 lg:right-auto lg:max-w-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLocationAskBanner(false);
+                  locateUser({
+                    setAsOrigin: false,
+                    recenter: true,
+                    silent: false,
+                    startLiveWatch: true,
+                    forceFresh: true,
+                  });
+                }}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#E8F0FE] text-[#1A73E8]">
+                  <LocateFixed className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block truncate text-[12px] font-bold text-[#111827]">
+                    {lang === 'bn' ? 'লোকেশন চালু করুন' : 'Enable location'}
+                  </span>
+                  <span className="block truncate text-[10px] text-[#5F6368]">
+                    {lang === 'bn'
+                      ? 'আপনার অবস্থান ও সঠিক রুট দেখতে ট্যাপ করুন'
+                      : 'Tap to allow live position & routes'}
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Dismiss'}
+                onClick={() => {
+                  setShowLocationAskBanner(false);
+                  try {
+                    window.localStorage.setItem('varamap_loc_ask_dismissed', '1');
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#5F6368] hover:bg-[#F1F3F4]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+        {locationModalAction && (
+          <LocationPermissionModal
+            lang={lang}
+            onClose={() => setLocationModalAction(null)}
+            onRetry={() => {
+              const action = locationModalAction;
+              setLocationModalAction(null);
+              if (action === 'origin') {
+                handleSetOriginFromGps();
+              } else {
+                locateUser({
+                  setAsOrigin: false,
+                  recenter: true,
+                  silent: false,
+                  startLiveWatch: true,
+                  forceFresh: true,
+                });
+              }
+            }}
+          />
+        )}
     </div>
   );
 }
